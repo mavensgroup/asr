@@ -156,6 +156,11 @@ The shift depends on the occupations. The code treats \(V_\sigma\) as part of th
   of the potentials to it. In bcc Fe in k space the shift then ran out of \([-U_\text{eff}/2,U_\text{eff}/2]\) and the moment
   flipped. With the metric it stays in range.
 * \(V_{\sigma,\text{in}}\) starts at zero, from free atoms and from a start potential without it.
+* Far from self-consistency (\(dV\) near 0.5 Ry) the Anderson steps can still carry \(V_{\sigma,\text{in}}\) out of
+  \([-U_\text{eff}/2,U_\text{eff}/2]\) for a few iterations, as they carry the potentials. The output shift stays in range.
+  At the fixed point the shift is \(V_\sigma[N]\) (`test_hubbard`, `test_hubbard_scf`). The code does not clip the input
+  to that range. The clip would be exact for \(H^{(2)}\), where \(N_\sigma\le5\), but not for the full ASA problem, where
+  the sphere charge of a channel is not bounded by its number of orbitals.
 
 A recomputation of the shift from the last output occupations without mixing would move it with step 1 while the rest
 moves with `mixing`. Near a large d DOS at \(E_F\) the gain \(U_\text{eff}N_d(E_F)/5\) can exceed 1, and that iteration
