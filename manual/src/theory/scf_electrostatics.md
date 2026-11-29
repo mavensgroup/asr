@@ -64,6 +64,17 @@ added to the vacuum-boundary sphere Hartree potential, which already holds
 \(+2q_\text{net}/S\). `sim_beta` is \(\beta_\text{SIM}\); `1` is full first-shell
 screening, `0` switches the screening off (isolated sphere charges).
 
+**The first shell.** A neighbour belongs to the first shell when its distance is at most 5 % above the nearest distance
+(`shell_rtol` in [[asr_crystal]]). The screening model, the SRO shell of the screening model and the SRO shell of the
+recursion use this one definition, and the run stops if the two SRO shells differ. Exact equality would make the shell jump
+with the axial ratio. hcp has 12 neighbours at the ideal \(c/a\) but two sets of 6 that differ by 0.4 % at \(c/a=1.62\).
+With the width they stay one shell of 12. The first and second shells of sc, bcc, fcc, ideal hcp and NiAs-type structures
+differ by 15 % or more, so the width does not change them. \(R_1\) is the nearest distance when all first-shell bonds have
+one length, and their harmonic mean when they do not, so \(2/R_1\) is the mean bare potential of the shell and \(R_1\)
+varies smoothly with \(c/a\). The SRO closure (below) is built only when the input has SRO. Without SRO the model needs only
+\(a\), \(G_{00}\) and \(W_{00}\), which do not depend on the shell. So a structure whose first shell joins sites of
+different coordination, such as NiAs with a short \(c\), runs without SRO; the closure refuses such a shell.
+
 For **sublattices** ([[asr_class_scf]]) the potential of component \(p\) on
 sublattice \(\kappa\) is
 
@@ -108,14 +119,20 @@ factor on the branches. For \(n=1\) it is the closure above. The averages \(\lan
 \(\langle c_{1,m}^2\rangle=1/z\), \(\langle g_m\rangle=G_{00}\) and \(\langle g_m c_{1,m}\rangle=G_1\) hold for every \(n\).
 So the linear range and its edges do not change. \(\Gamma\) stays positive. It need not decrease with \(\alpha_1\), because
 \(\mathrm d\Gamma/\mathrm d\alpha_1\) is the covariance of \(g_m\) and \(c_{1,m}\) over the clipped tail divided by the variance
-of \(c_{1,m}\). In NiAs with \(c/a=1.6\) the anion shell lies out of the basal plane. There \(\Gamma\) rises from \(G_{00}\) on
-the ordering side, has a maximum, and falls below \(G_{00}\) at \(\alpha_1=-1\). The exact supercell model does the same. At complete clustering
+of \(c_{1,m}\). When the anion shell of NiAs holds only the 6 neighbours out of the basal plane (\(c/a\) well below the
+ideal ratio), \(\Gamma\) can rise from \(G_{00}\) on the ordering side, pass a maximum and fall below \(G_{00}\) at
+\(\alpha_1=-1\). The exact supercell model of that shell does the same. At complete clustering
 (\(\alpha_1=1\)) the clipped structure factor ends evenly on the branches with \(c_{1,m}=1\). So \(\Gamma\) ends at the
 average of \(g_m\) over them. When the shell joins every site of the cell in three dimensions, as on a Bravais lattice or in
 ideal hcp, the only such branch is the uniform mode, and \(\Gamma=0\). On a sublattice smaller than the cell the other
 sublattices screen. In NiAs a Cu-rich and a Zn-rich anion region each stay neutral through the charges of their cations, so
 the anion charges need not vanish. With a shell inside the basal plane any stacking of pure planes has \(\alpha_1=1\). In both
 cases the end value is positive, as in the exact supercell model.
+
+**Chain shells.** A shell that joins the sites along one direction only (a chain: simple hexagonal with \(c<a\), the cation
+sublattice of NiAs with a short \(c\)) has \(c_1\) constant on planes. Then the ordering set and the clustering set are
+planes, and the end values are averages of \(g_m\) over them. Each plane is sampled on a uniform grid of its primitive 2D
+cell, so every plane weighs by its area. Lines and points carry no area, so planes, where present, make up the set.
 
 For the **ordered B2** real-space route the two-site Madelung shifts are exact
 (Ewald sums with a neutralising background: \(V_i=\sum_j\Phi(i,j)\,q_j\) in
