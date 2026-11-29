@@ -29,7 +29,7 @@ potentials V_p(r)  ──▶  radial solver  ──▶  φ, φ̇, φ̈  ──�
 * **Fermi level.** For `lmto`, from the tetrahedron/Gauss integration and the
   electron count; for alloys, a *common* \(E_F\) from \(\sum_pw_pN_p=\sum_pw_pZ_{\text{val},p}\).
 * **Mixing.** Anderson (Pulay/DIIS-type) mixing of the smooth potentials and
-  \(E_\nu\) ([[asr_mixing]]).
+  \(E_\nu\) ([[asr_mixing]]). With DFT+U the d shifts join the vector ([DFT+U](hubbard.html#self-consistency)).
 
 ## Anderson mixing and its safeguard
 
@@ -150,7 +150,8 @@ E_p=E_\text{band}+\sum\varepsilon_\text{core}-\int n\,\tilde v_\text{in}
 \]
 
 The first three terms are the kinetic energy plus \(\int n\,2Z/r\). That nuclear term
-cancels against the sphere electrostatics. \(V^\text{M}_p\) is the Madelung and screening
+cancels against the sphere electrostatics. With DFT+U the shift of the d channel is part of the input potential. Then
+\(-\sum_\sigma V_\sigma N_\sigma\) joins the third term and \(E_U\) is added ([DFT+U](hubbard.html#total-energy)). \(V^\text{M}_p\) is the Madelung and screening
 potential of the output charges. The Fermi smearing entropy is not included. With
 \(kT=1\) mRy this changes the energy by about \(\tfrac{\pi^2}{6}N(E_F)(kT)^2\), a few
 hundredths of a mRy.

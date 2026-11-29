@@ -22,8 +22,36 @@ The atomic data from which the code generates all potential parameters itself
 | `konfig` | no | `[ns, np, nd, nf]`: valence principal quantum numbers, e.g. `[4, 4, 3, 4]` for Fe |
 | `occupations` | no | `[n_s, n_d]` of the neutral-atom start, e.g. `[2.0, 6.0]` for Fe |
 | `spin_sign` | no (`1`) | `1` or `-1`: sign of the start polarisation of this species |
+| `hubbard_u` | no | \(U\) of the d shell in **eV**, \(\ge 0\). Switches on DFT+U for this species ([DFT+U](../theory/hubbard.html)) |
+| `hubbard_j` | no (`0`) | \(J\) in **eV**, \(0\le J\le U\). Needs `hubbard_u`. The code uses \(U_\text{eff}=U-J\) |
+| `hubbard_l` | no (`2`) | The shell of the correction. Only `2` (d) is supported. Needs `hubbard_u` |
 
 Concentrations are not here; they live in `[[sublattice]]`.
+
+### DFT+U
+
+`hubbard_u` and `hubbard_j` are in eV, because published values of \(U\) are in eV. Every other energy of the input is
+in Ry. The reader converts \(U_\text{eff}=U-J\) to Ry once (1 Ry = 13.605693123 eV). The correction is the
+Dudarev form with the fully localised double counting. It uses the orbital-averaged d occupation of each spin. It works
+with every `xc`, with both routes of `method = "asr"` and with `method = "kspace"`. A species without `hubbard_u` has no
+correction. `hubbard_u = 0` (or \(J=U\)) gives the plain functional bit for bit. The free-atom start has no correction.
+The shift starts at zero and is iterated with the potentials. `save_potential` stores it. `start_potential` reads it
+back.
+
+```toml
+[[species]]
+symbol = "Mn"
+z = 25
+nval = 7
+konfig = [4, 4, 3, 4]
+occupations = [2.0, 5.0]
+hubbard_u = 4.0      # eV
+hubbard_j = 0.0      # eV (default); U_eff = 4 eV
+```
+
+The resolved input in `asr.out` lists `hubbard_u`, `hubbard_j` and `hubbard_l` for every species that sets
+`hubbard_u`. The report shows \(U_\text{eff}\), the shift and the d charge per spin of each +U component, and the
++U energy as its own term.
 
 ## `[scf]`
 

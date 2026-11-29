@@ -40,7 +40,7 @@ program test_scf_guards
   call check(r0%below_ok .and. abs(r0%wbelow) < 1.0e-5_dp .and. abs(r0%wbelow1) < 1.0e-5_dp, &
              'no valence weight below the contour bottom (< 1e-5 e, first and final potential)')
   ! report data: energy terms add up to etot (per site and per component), the timers lie inside the total, the DOS at E_F is positive
-  print '(a,7f16.8)', '    energy terms (Ry/site): ', r0%eterm
+  print '(a,*(f16.8))', '    energy terms (Ry/site): ', r0%eterm
   call check_close(sum(r0%eterm), r0%etot, 1.0e-8_dp, 'energy terms sum to etot')
   call check_close(sum(matmul(r0%ecomp, r0%comp_w)), r0%etot, 1.0e-8_dp, 'component energy terms sum to etot')
   call check(r0%timer%wall_total > 0.0_dp .and. sum(r0%timer%wall) <= r0%timer%wall_total * (1.0_dp + 1.0e-9_dp) + 1.0e-6_dp, &

@@ -13,6 +13,9 @@ module asr_input_lmto
     integer :: konfig(0:3) = [4, 4, 3, 4]
     real(dp) :: occ_s = 2.0_dp, occ_d = 0.0_dp
     real(dp) :: spin_sign = 1.0_dp              !! sign of the starting spin polarisation (zeta0) of this species
+    !> +U on the d shell (asr_hubbard): the input values U and J (eV), the shell (2 only) and U_eff = U - J (Ry; 0 = no +U)
+    real(dp) :: hub_u_ev = 0.0_dp, hub_j_ev = 0.0_dp, hub_ueff = 0.0_dp
+    integer :: hub_l = 2
   end type lmto_species_t
 
   type :: lmto_input_t

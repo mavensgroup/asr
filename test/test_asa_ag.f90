@@ -37,7 +37,7 @@ program test_asa_ag
   call asa_scf(inp, cell, res)
   call check(res%converged, 'Ag ASA SCF converged')
   ! report data: the energy terms add up to etot, the timers lie inside the total
-  print '(a,7f16.8)', '    energy terms (Ry/atom): ', res%eterm
+  print '(a,*(f16.8))', '    energy terms (Ry/atom): ', res%eterm
   call check_close(sum(res%eterm), res%etot, 1.0e-8_dp, 'energy terms sum to etot')
   call check(res%eterm(et_sim) == 0.0_dp .and. abs(res%eterm(et_mad)) < 1.0e-6_dp, 'one atom per cell: no Madelung or SIM energy')
   call check(res%timer%wall_total > 0.0_dp .and. sum(res%timer%wall) <= res%timer%wall_total * (1.0_dp + 1.0e-9_dp) + 1.0e-6_dp, &

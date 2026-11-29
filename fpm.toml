@@ -187,3 +187,8 @@ main = "test_spectral_scf.f90"
 name = "test_cluster_scf"
 source-dir = "test_slow"
 main = "test_cluster_scf.f90"
+
+[[example]]
+name = "test_hubbard_scf"
+source-dir = "test_slow"
+main = "test_hubbard_scf.f90"

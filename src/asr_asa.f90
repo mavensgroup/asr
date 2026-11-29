@@ -3,6 +3,10 @@
 !> relaxed core in the sphere (Hankel tail at S), neutral-sphere Hartree (+ optional Madelung shift),
 !> libxc, first-order ASA bands, moments -> charge, E_nu to band centre, potential mixing.
 !> Every parameter is generated here; nothing tabulated.
+!> +U (asr_hubbard; manual/src/theory/hubbard.md): the same model as asr_class_scf.  A class whose species sets U_eff > 0 gets
+!> the shift V_sigma = U_eff (1/2 - N_sigma / 5) on its d channel, N_sigma the d sphere charge (q0 + p^gamma q2; q0 with
+!> second_order).  E_nu and C of that channel move by V_sigma at the radial functions of V at e_nu (exact); V_sigma,in is mixed
+!> with the potentials; et_dc gains -sum V_sigma,in N_sigma and et_hubbard holds E_U of the output charges.
 module asr_asa
   use asr_lapack, only: zheev, zhegv
   use asr_kinds, only: dp, pi
@@ -10,6 +14,7 @@ module asr_asa
   use asr_xc
   use asr_atom, only: cumint, poisson_hartree, shell_t, solve_atom, atom_result_t
   use asr_potpar, only: potpar_l_t, potpar_at_enu, clamp_enu
+  use asr_hubbard, only: hubbard_l, hubbard_potential, hubbard_energy, hubbard_shift
   use asr_lmto_ham, only: potpar_t, to_alpha, o_alpha
   use asr_lmto_cell
   use asr_ewald, only: madelung_phi
@@ -29,6 +34,7 @@ module asr_asa
     type(shell_t), allocatable :: core(:)
     type(shell_t), allocatable :: atom_shells(:)   !! neutral free atom, all shells (starting potential)
     real(dp) :: spin_sign = 1.0_dp          !! sign of the starting spin polarisation (zeta0) of this class
+    real(dp) :: hub_u = 0.0_dp              !! +U on the d shell (asr_hubbard): U_eff = U - J (Ry); 0 = no +U
   end type asa_class_t
 
   type :: asa_input_t
@@ -64,6 +70,7 @@ module asr_asa
     real(dp) :: enu(0:2, 2) = 0.0_dp
     real(dp) :: moment = 0.0_dp             !! spin moment inside the sphere (mu_B per atom)
     real(dp) :: qnet = 0.0_dp               !! electrons in sphere - Z
+    real(dp) :: hub_v(2) = 0.0_dp           !! +U: shift V_sigma of the d channel per spin (Ry), the one in pp and enu
   end type asa_class_result_t
 
   type :: asa_result_t
@@ -130,6 +137,10 @@ contains
     type(asa_class_result_t), allocatable :: cr(:)
     real(dp) :: tw0, tc0, tw_it
     real(dp), allocatable :: ecl(:, :)
+    logical, allocatable :: hub_on(:)                  ! +U: classes with U_eff > 0
+    real(dp), allocatable :: hubv(:, :), hubo(:, :)    ! +U: shift V_sigma (Ry) of the d channel, input (mixed) and output
+    integer :: offh, nhub
+    real(dp) :: eh, qd
 
     tw0 = wall_seconds(); tc0 = cpu_seconds()
     call timer_start(res%timer, tb_setup)
@@ -165,6 +176,11 @@ contains
     allocate (offx(ncl + 1)); offx(1) = 0
     do ic = 1, ncl; offx(ic + 1) = offx(ic) + cr(ic)%mesh%n * nsp + 3 * nsp; end do
     nx = offx(ncl + 1)
+    ! +U: the shift of every +U class and spin follows in the mixing vector; it starts at zero (the free-atom start has none).
+    ! The E_nu entries are e_nu of the radial equation in V; the Hamiltonian's E_nu of a +U d channel is e_nu + V_sigma.
+    allocate (hub_on(ncl), hubv(2, ncl), hubo(2, ncl)); hubv = 0.0_dp; hubo = 0.0_dp
+    hub_on = [(inp%cls(ic)%hub_u > 0.0_dp, ic=1, ncl)]
+    offh = nx; nhub = count(hub_on) * nsp; nx = nx + nhub
     allocate (xin(nx), xout(nx), xnext(nx))
     call anderson_init(mixer, nx, inp%mix_history)
 
@@ -189,6 +205,11 @@ contains
           xin(offx(ic) + n * nsp + 3 * (s - 1) + 1:offx(ic) + n * nsp + 3 * s) = enu(:, s, ic)
         end do
       end do
+      ii = offh
+      do ic = 1, ncl
+        if (.not. hub_on(ic)) cycle
+        do s = 1, nsp; ii = ii + 1; xin(ii) = hubv(s, ic); end do
+      end do
       ! (1) potential parameters at E_nu, per class / spin / l
       call timer_start(res%timer, tb_params)
       do ic = 1, ncl
@@ -198,6 +219,8 @@ contains
           do l = 0, 2
             call potpar_at_enu(cr(ic)%mesh, cr(ic)%v(:, s), l, enu(l, s, ic), inp%cls(ic)%z, c, avw, ppl, &
                                y(:, :, 1:n, l, 2 * (ic - 1) + s))
+            ! +U: the d channel of V + V_sigma; the radial functions y stay those of V at e_nu (asr_hubbard, exact)
+            if (l == hubbard_l .and. hub_on(ic)) call hubbard_shift(ppl, hubv(s, ic))
             cr(ic)%pp(l, s) = ppl
             pps(ic, s)%enu(l) = ppl%enu; pps(ic, s)%c(l) = ppl%c; pps(ic, s)%sqrdel(l) = ppl%sqrdel
             pps(ic, s)%p(l) = ppl%p; pps(ic, s)%gamma(l) = ppl%gamma; pps(ic, s)%alpha_rep(l) = ppl%gamma
@@ -230,9 +253,10 @@ contains
           do l = 0, 2
             k = 2 * (ic - 1) + s
             ! band energy of the channel.  Generalised problem: e z^T O z = z^T H z = sum_RL [q1 + E_nu (q0 + p^gamma q2)], E_nu
-            ! times the sphere charge.  second_order: the q_k are energy moments and the sphere charge is q0.
-            e = cr(ic)%q(1, l, s) + enu(l, s, ic) * cr(ic)%q(0, l, s)
-            if (.not. inp%second_order) e = e + enu(l, s, ic) * cr(ic)%pp(l, s)%p * cr(ic)%q(2, l, s)
+            ! times the sphere charge.  second_order: the q_k are energy moments and the sphere charge is q0.  E_nu is the
+            ! Hamiltonian's (pps: with the +U shift of a d channel)
+            e = cr(ic)%q(1, l, s) + pps(ic, s)%enu(l) * cr(ic)%q(0, l, s)
+            if (.not. inp%second_order) e = e + pps(ic, s)%enu(l) * cr(ic)%pp(l, s)%p * cr(ic)%q(2, l, s)
             esum(ic) = esum(ic) + e; eband = eband + natc(ic) * e; ecl(et_band, ic) = ecl(et_band, ic) + e
             nval(:, s, 1) = nval(:, s, 1) &
               + cr(ic)%q(0, l, s) * (y(1, 0, 1:n, l, k)**2 + y(2, 0, 1:n, l, k)**2 / c**2) &
@@ -258,6 +282,18 @@ contains
           tmp(2:n) = cr(ic)%nrad(2:n, s) * (cr(ic)%v(2:n, s) + 2.0_dp * inp%cls(ic)%z / cr(ic)%mesh%r(2:n))
           call cumint(cr(ic)%mesh, tmp, cum); esum(ic) = esum(ic) - cum(n); ecl(et_dc, ic) = ecl(et_dc, ic) - cum(n)
         end do
+        ! +U: double counting of the input shift, E_U of the output d charges, and the output shift (as asr_class_scf)
+        if (hub_on(ic)) then
+          do s = 1, nsp
+            qd = cr(ic)%q(0, hubbard_l, s)
+            if (.not. inp%second_order) qd = qd + cr(ic)%pp(hubbard_l, s)%p * cr(ic)%q(2, hubbard_l, s)
+            hubo(s, ic) = hubbard_potential(inp%cls(ic)%hub_u, qd / (2.0_dp / real(nsp, dp)))
+            eh = hubv(s, ic) * qd
+            esum(ic) = esum(ic) - eh; ecl(et_dc, ic) = ecl(et_dc, ic) - eh
+            eh = (2.0_dp / real(nsp, dp)) * hubbard_energy(inp%cls(ic)%hub_u, qd / (2.0_dp / real(nsp, dp)))
+            esum(ic) = esum(ic) + eh; ecl(et_hubbard, ic) = ecl(et_hubbard, ic) + eh
+          end do
+        end if
         tmp = sum(cr(ic)%nrad, dim=2); call cumint(cr(ic)%mesh, tmp, cum)
         cr(ic)%qnet = cum(n) - inp%cls(ic)%z
         if (nsp == 2) then
@@ -314,6 +350,15 @@ contains
         end do
         deallocate (ntot, vh, exc, vxc, rho)
       end do
+      ! +U: the shift is part of the potential; its residual (Ry) enters dV
+      ii = offh
+      do ic = 1, ncl
+        if (.not. hub_on(ic)) cycle
+        do s = 1, nsp
+          ii = ii + 1; xout(ii) = hubo(s, ic)
+          dv = max(dv, abs(hubo(s, ic) - hubv(s, ic)))
+        end do
+      end do
       if (inp%trace) then
         do ic = 1, ncl
           do s = 1, nsp
@@ -336,8 +381,24 @@ contains
             wmix(offx(ic) + (s - 1) * n + 1:offx(ic) + s * n) = (cr(ic)%mesh%r(1:n) / (1.0_dp + cr(ic)%mesh%r(1:n)))**2
           end do
         end do
+        ! +U shift: weighed as a constant potential of its size on the sphere mesh, so that the fit of the Anderson step sees its
+        ! residual (with weight 1 it took the step of the potentials and ran away; asr_class_scf has the same metric)
+        ii = offh
+        do ic = 1, ncl
+          if (.not. hub_on(ic)) cycle
+          n = cr(ic)%mesh%n
+          do s = 1, nsp; ii = ii + 1; wmix(ii) = sum((cr(ic)%mesh%r(1:n) / (1.0_dp + cr(ic)%mesh%r(1:n)))**2); end do
+        end do
       end if
       call anderson_step(mixer, xin, xout, inp%beta, xnext, wmix)
+      ii = offh                                    ! +U shift: the step limit of the potentials
+      do ic = 1, ncl
+        if (.not. hub_on(ic)) cycle
+        do s = 1, nsp
+          ii = ii + 1; hubv(s, ic) = xin(ii) + max(-inp%dvmax, min(inp%dvmax, xnext(ii) - xin(ii)))
+        end do
+        if (nsp == 1) hubv(2, ic) = hubv(1, ic)
+      end do
       res%nclamp = 0
       do ic = 1, ncl
         n = cr(ic)%mesh%n
@@ -372,6 +433,10 @@ contains
         write (*, '(a)', advance='no') '  qnet='
         do ic = 1, ncl; write (*, '(f9.5)', advance='no') cr(ic)%qnet; end do
         write (*, *)
+        do ic = 1, ncl
+          if (hub_on(ic)) print '(a,i0,a,*(f9.5))', '      +U class ', ic, ': per spin shift out, next shift in (Ry)', &
+            hubo(1:nsp, ic), hubv(1:nsp, ic)
+        end do
       end if
       if (dv < inp%tol .and. it > 3) then; res%converged = (res%nclamp == 0); exit; end if
     end do
@@ -384,9 +449,11 @@ contains
       do s = 1, nsp
         do l = 0, 2
           call potpar_at_enu(cr(ic)%mesh, cr(ic)%v(:, s), l, enu(l, s, ic), inp%cls(ic)%z, c, avw, cr(ic)%pp(l, s))
+          if (l == hubbard_l .and. hub_on(ic)) call hubbard_shift(cr(ic)%pp(l, s), hubv(s, ic))
         end do
+        cr(ic)%enu(:, s) = cr(ic)%pp(:, s)%enu                 ! the Hamiltonian's E_nu (with the +U shift)
+        if (hub_on(ic)) cr(ic)%hub_v(s) = hubv(s, ic)
       end do
-      cr(ic)%enu = enu(:, :, ic)
     end do
     res%cls = cr
     res%moment_cell = 0.0_dp

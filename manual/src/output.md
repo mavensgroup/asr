@@ -72,6 +72,9 @@ The Fermi smearing entropy is not included. The report lists its terms; their su
 | exchange-correlation | \(\int n\, \varepsilon_{xc}[n]\) |
 | Madelung | \(\tfrac12 q V_M\) (sublattice-average charges; k-space: the cell charges) |
 | screened deviations | \(\tfrac12 q V_F\) (screened charge deviations, SIM; with SRO the drive form) |
+| +U energy (d shell) | \(\tfrac{U_\text{eff}}2\sum_\sigma(N_\sigma-N_\sigma^2/5)\); only in runs with `hubbard_u` ([DFT+U](theory/hubbard.html)) |
+
+With +U the double counting also holds \(-\sum_\sigma V_\sigma N_\sigma\), the share of the d shift in the band energy.
 
 The nuclear terms \(-2Z\int n/r\) of the kinetic energy and of the sphere
 electrostatics cancel. So neither the double counting nor the Hartree term holds them,
@@ -141,7 +144,7 @@ the text report. Numbers carry the full double precision; units are in the key n
 | `status` | `converged`, `iterations`, `warnings` (the list of the report) |
 | `fermi_energy_ry`, `total_energy_ry_per_site` | \(E_F\), \(E_{tot}\) |
 | `energy_terms_ry_per_site` | the terms of \(E_{tot}\) |
-| `components` | per component: label, species, sublattice, \(Z\), concentration, weight, net charge, moment, s/p/d occupations, s/p/d DOS at \(E_F\), energy terms |
+| `components` | per component: label, species, sublattice, \(Z\), concentration, weight, net charge, moment, s/p/d occupations, s/p/d DOS at \(E_F\), energy terms; with +U also `hubbard` (`ueff_ry`, `shift_ry` and `nd_e` per spin) |
 | `dos_ef_per_site_per_ry` | \(N(E_F)\) per site |
 | `history` | per iteration: `etot_ry`, `dv_ry`, `ef_ry`, `npass`, `wall_s` |
 | `checks` | non-causal values, contour values, weight below the contour (first, final), \(E_\nu\) clamps (last, run), cell charge residual |

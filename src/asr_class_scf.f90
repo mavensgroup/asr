@@ -33,6 +33,15 @@
 !> q1 = xm1 + o xm2, q2 = xm2, density q0 phi^2 + 2 q1 phi phidot + q2 phidot^2, channel charge q0 + p^gamma q2 = xm0 + 2 o xm1 + p xm2.
 !> E_band = sum_l (q1 + E_nu,l (q0 + p^gamma q2)) as in asa_scf: the occupied eigenvalue sum.  E_F comes from the channel charges.  gz(...) then holds G + 2 o hG + p hGh, whose
 !> -Im / pi is the DOS of the sphere charge, so dos_final and ef_scan need no other change.
+!>
+!> +U (asr_hubbard; manual/src/theory/hubbard.md): a component whose species sets U_eff > 0 gets the shift
+!> V_sigma = U_eff (1/2 - N_sigma / 5) on its d channel of spin sigma, N_sigma = qch(p, sigma, 2) the d sphere charge of the
+!> route.  The radial functions stay those of V at e_nu (the E_nu entries of the mixing vector); the parameters of the d channel
+!> get E_nu = e_nu + V_sigma and C + V_sigma (all_params), which is the exact potential V + V_sigma.  So every route (edc, ed3,
+!> the spectral function, the pair interactions) sees the shift through pps alone.  The moments are taken about this E_nu.
+!> V_sigma,in is part of the mixing vector (it starts at zero); V_sigma,out comes from the output d charges.  Energy:
+!> et_dc gains -sum_sigma V_sigma,in N_sigma (the shift is part of the input potential), et_hubbard holds E_U of the output
+!> N_sigma.  At the fixed point this is the DFT+U functional, stationary in V_sigma,in.
 module asr_class_scf
   use asr_kinds, only: dp, pi
   use asr_lapack, only: zheev
@@ -40,6 +49,7 @@ module asr_class_scf
   use asr_xc
   use asr_atom, only: cumint, poisson_hartree
   use asr_potpar, only: potpar_l_t, potpar_at_enu, clamp_enu
+  use asr_hubbard, only: hubbard_l, hubbard_potential, hubbard_energy, hubbard_shift
   use asr_lmto_ham, only: potpar_t, to_alpha, o_alpha
   use asr_asa, only: asa_class_t, asa_input_t, asa_class_result_t, atomic_start
   use asr_strconst, only: standard_alpha
@@ -244,6 +254,12 @@ contains
     real(dp), allocatable :: qch(:, :, :), dsm(:, :, :, :), qclo(:, :, :), qchi(:, :, :), dmlo(:, :, :, :), dmhi(:, :, :, :)
     real(dp) :: phi2, asym_max, psd_max
     integer :: npsd, nnode
+    ! +U on the d shell (asr_hubbard): components with U_eff > 0, the shift V_sigma of their d channel (input of the iteration,
+    ! mixed) and the shift from the output d charges; their place in the mixing vector
+    logical, allocatable :: hub_on(:)
+    real(dp), allocatable :: hubv(:, :), hubo(:, :)
+    integer :: offh, nhub
+    real(dp) :: eh
 
     ed3 = trim(inp%route) == 'ed3'
     if (ed3 .and. len_trim(inp%ef_scan_dump) > 0) error stop 'class_scf: ef_scan_dump is not available with route = ed3'
@@ -296,6 +312,9 @@ contains
     nelec = sum([(w(p) * real(inp%spec(psp(p))%nval, dp), p=1, ncomp)])
     allocate (ucur(ncomp), uout(ncomp), vfl(ncomp), dqv(ncomp)); ucur = 0.0_dp; uout = 0.0_dp; vfl = 0.0_dp
     uload = .false.                                    ! u read from start_potential; otherwise u starts at zero
+    ! +U: the shift starts at zero (free-atom start, or a start potential without it) and is iterated with the potentials
+    allocate (hub_on(ncomp), hubv(2, ncomp), hubo(2, ncomp)); hubv = 0.0_dp; hubo = 0.0_dp
+    hub_on = [(inp%spec(psp(p))%hub_u > 0.0_dp, p=1, ncomp)]
     ! operator classes: the sublattices, and with SRO also ncls + kappa' = first-shell sites of the origin on sublattice kappa'
     ! (same species; their concentrations are set per central component in chain_worker)
     nmc = ncls; if (inp%sro) nmc = 2 * ncls
@@ -431,11 +450,14 @@ contains
         end if
       end do
     end if
-    ! ---- mixing vector: per component and spin the smooth potential (n) and E_nu (3); with SRO then the drive u (ncomp)
+    ! ---- mixing vector: per component and spin the smooth potential (n) and E_nu (3); with SRO then the drive u (ncomp); with
+    ! +U then the shift V_sigma of every +U component and spin.  The E_nu entries are the linearisation energies e_nu of the
+    ! radial equation in V; the Hamiltonian's E_nu of a +U d channel is e_nu + V_sigma (pps, cr%pp).
     allocate (offx(ncomp + 1)); offx(1) = 0
     do p = 1, ncomp; offx(p + 1) = offx(p) + (cr(p)%mesh%n + 3) * nsp; end do
     nx = offx(ncomp + 1); offu = nx
     if (res%uform) nx = nx + ncomp
+    offh = nx; nhub = count(hub_on) * nsp; nx = nx + nhub
     allocate (xin(nx), xout(nx), xnext(nx))
     call anderson_init(mixer, nx, inp%mix_history)
     allocate (mom(ncomp, 2, 0:2, 0:2), dosef(ncomp, 2, 0:2), qch(ncomp, 2, 0:2), dsm(ncomp, 2, 0:2, 0:2))
@@ -463,6 +485,13 @@ contains
         end do
       end do
       if (res%uform) xin(offu + 1:offu + ncomp) = ucur
+      if (nhub > 0) then
+        i = offh
+        do p = 1, ncomp
+          if (.not. hub_on(p)) cycle
+          do sg = 1, nsp; i = i + 1; xin(i) = hubv(sg, p); end do
+        end do
+      end if
       call all_params()
       if (vb .and. it == 1) then
         call ed_moments(6.0_dp, mom, dosef, qch, dsm)
@@ -543,7 +572,7 @@ contains
           mom = mom + e * dsm; qch = qch + e * dosef
         else
           do p = 1, ncomp; do sg = 1, nsp; do l = 0, 2; do k = 0, 2
-            mom(p, sg, k, l) = mom(p, sg, k, l) + e * (ef + 0.5_dp * e - enu(l, sg, p))**k * dosef(p, sg, l)
+            mom(p, sg, k, l) = mom(p, sg, k, l) + e * (ef + 0.5_dp * e - pps(p, sg)%enu(l))**k * dosef(p, sg, l)
           end do; end do; end do; end do
           qch = mom(:, :, 0, :)
         end if
@@ -559,9 +588,10 @@ contains
         do sg = 1, nsp
           do l = 0, 2
             ! band energy of the channel: E_nu times the sphere charge (edc: M0; ed3: q0 + p^gamma q2, since
-            ! e z^T O z = z^T H z = sum_RL [q1 + E_nu (q0 + p^gamma q2)]; test_band_energy) plus the first moment
-            esum(p) = esum(p) + fs * (mom(p, sg, 1, l) + enu(l, sg, p) * qch(p, sg, l))
-            ecp(et_band, p) = ecp(et_band, p) + fs * (mom(p, sg, 1, l) + enu(l, sg, p) * qch(p, sg, l))
+            ! e z^T O z = z^T H z = sum_RL [q1 + E_nu (q0 + p^gamma q2)]; test_band_energy) plus the first moment.  E_nu is the
+            ! Hamiltonian's (pps: with the +U shift of a d channel); the moments are taken about it (ed_moments)
+            esum(p) = esum(p) + fs * (mom(p, sg, 1, l) + pps(p, sg)%enu(l) * qch(p, sg, l))
+            ecp(et_band, p) = ecp(et_band, p) + fs * (mom(p, sg, 1, l) + pps(p, sg)%enu(l) * qch(p, sg, l))
             nval(:, sg) = nval(:, sg) + fs * ( &
                 mom(p, sg, 0, l) * (y(1, 0, 1:n, l, p, sg)**2 + y(2, 0, 1:n, l, p, sg)**2 / c**2) &
               + 2.0_dp * mom(p, sg, 1, l) * (y(1, 0, 1:n, l, p, sg) * y(1, 1, 1:n, l, p, sg) + y(2, 0, 1:n, l, p, sg) * y(2, 1, 1:n, l, p, sg) / c**2) &
@@ -583,6 +613,18 @@ contains
           tmp(2:n) = cr(p)%nrad(2:n, sg) * (cr(p)%v(2:n, sg) + 2.0_dp * inp%spec(psp(p))%z / cr(p)%mesh%r(2:n))
           call cumint(cr(p)%mesh, tmp, cum); esum(p) = esum(p) - cum(n); ecp(et_dc, p) = ecp(et_dc, p) - cum(n)
         end do
+        ! +U (asr_hubbard): the shift V_sigma,in is part of the input potential of the d channel, so the kinetic energy needs
+        ! -V_sigma,in N_sigma as well (double counting); E_U of the output d charges N_sigma = qch(:, :, 2); and the shift
+        ! V_sigma,out = U_eff (1/2 - N_sigma / 5) that the mixing compares with V_sigma,in
+        if (hub_on(p)) then
+          do sg = 1, nsp
+            hubo(sg, p) = hubbard_potential(inp%spec(psp(p))%hub_u, qch(p, sg, hubbard_l))
+            eh = fs * hubv(sg, p) * qch(p, sg, hubbard_l)
+            esum(p) = esum(p) - eh; ecp(et_dc, p) = ecp(et_dc, p) - eh
+            eh = fs * hubbard_energy(inp%spec(psp(p))%hub_u, qch(p, sg, hubbard_l))
+            esum(p) = esum(p) + eh; ecp(et_hubbard, p) = ecp(et_hubbard, p) + eh
+          end do
+        end if
         ntot = sum(cr(p)%nrad, dim=2)
         tmp = ntot; call cumint(cr(p)%mesh, tmp, cum)
         cr(p)%qnet = cum(n) - inp%spec(psp(p))%z
@@ -653,6 +695,17 @@ contains
         end do
         deallocate (ntot, vh, vxc, rho, exc)
       end do
+      ! +U: the shift is part of the potential; its residual (Ry) enters dV
+      if (nhub > 0) then
+        i = offh
+        do p = 1, ncomp
+          if (.not. hub_on(p)) cycle
+          do sg = 1, nsp
+            i = i + 1; xout(i) = hubo(sg, p)
+            dv = max(dv, abs(hubo(sg, p) - hubv(sg, p)))
+          end do
+        end do
+      end if
       call timer_stop(res%timer, tb_density)
       call timer_start(res%timer, tb_mix)
       if (.not. allocated(wmix)) then           ! Anderson metric = the dV measure (r/(1+r))^2 on the potentials, 1 on E_nu
@@ -665,6 +718,15 @@ contains
           end do
         end do
         if (res%uform) wmix(offu + 1:offu + ncomp) = res%screen%a**2     ! u measured as the potential a u (Ry)
+        ! +U shift: weighed as a constant potential of its size on the sphere mesh.  With weight 1 against the n mesh points of
+        ! each potential the fit of the Anderson step ignored its residual but applied the step of the potentials to it, and
+        ! the shift ran away from its output (bcc Fe, k space: the moment flipped)
+        i = offh
+        do p = 1, ncomp
+          if (.not. hub_on(p)) cycle
+          n = cr(p)%mesh%n
+          do sg = 1, nsp; i = i + 1; wmix(i) = sum((cr(p)%mesh%r(1:n) / (1.0_dp + cr(p)%mesh%r(1:n)))**2); end do
+        end do
       end if
       ! the drive is part of the fixed point: its residual a |u_out - u_in| (Ry) enters dV
       if (res%uform) dv = max(dv, res%screen%a * maxval(abs(uout - ucur)))
@@ -691,6 +753,16 @@ contains
           end do
         end do
       end do
+      if (nhub > 0) then                           ! +U shift: the step limit of the potentials, 0.15 Ry
+        i = offh
+        do p = 1, ncomp
+          if (.not. hub_on(p)) cycle
+          do sg = 1, nsp
+            i = i + 1; hubv(sg, p) = xin(i) + max(-0.15_dp, min(0.15_dp, xnext(i) - xin(i)))
+          end do
+          if (nsp == 1) hubv(2, p) = hubv(1, p)
+        end do
+      end if
       if (res%uform) then                          ! drive: the step limit of the potentials, 0.15 Ry, as a u step 0.15 / a
         do p = 1, ncomp
           ucur(p) = xin(offu + p) + max(-0.15_dp, min(0.15_dp, res%screen%a * (xnext(offu + p) - xin(offu + p)))) / res%screen%a
@@ -712,6 +784,10 @@ contains
         print '(a,i3,a,es10.3,a,f10.6,a,*(f8.4))', 'it', it, '  dV=', dv, '  EF=', ef, '  qnet=', cr(:)%qnet
         if (nsp == 2) print '(a,*(f8.4))', '                                      m   =', cr(:)%moment
         print '(a,f18.8,a)', '      E_total =', etot, ' Ry/site'
+        do p = 1, ncomp
+          if (hub_on(p)) print '(a,i0,a,*(f9.5))', '      +U component ', p, ': per spin N_d, shift out, next shift in (Ry)', &
+            qch(p, 1:nsp, hubbard_l), hubo(1:nsp, p), hubv(1:nsp, p)
+        end do
         if (ed_nchain > 0) print '(a,f6.1,a,i0,a)', '      mean recursion depth used ', real(ed_nlev, dp) / real(ed_nchain, dp), ' of ', nlev, ' levels'
         if (ed_nfall > 0) print '(a,i0,a,i0,a)', '      bp tail fixed point failed (hull used) in ', ed_nfall, ' of ', ed_nchain, ' chains'
         if (ed3) then
@@ -753,9 +829,11 @@ contains
       do sg = 1, nsp
         do l = 0, 2
           call potpar_at_enu(cr(p)%mesh, cr(p)%v(:, sg), l, enu(l, sg, p), inp%spec(psp(p))%z, c, avw, cr(p)%pp(l, sg))
+          if (l == hubbard_l .and. hub_on(p)) call hubbard_shift(cr(p)%pp(l, sg), hubv(sg, p))
           cr(p)%q(0:2, l, sg) = mom(p, sg, 0:2, l)
         end do
-        cr(p)%enu(:, sg) = enu(:, sg, p)
+        cr(p)%enu(:, sg) = cr(p)%pp(:, sg)%enu                ! the Hamiltonian's E_nu (with the +U shift)
+        if (hub_on(p)) cr(p)%hub_v(sg) = hubv(sg, p)
       end do
     end do
     if (inp%ndos > 0) call dos_final()
@@ -785,6 +863,9 @@ contains
           do ll = 0, 2
             call potpar_at_enu(cr(pp_)%mesh, cr(pp_)%v(:, gg), ll, enu(ll, gg, pp_), inp%spec(psp(pp_))%z, c, avw, ppl, &
                                y(:, :, 1:cr(pp_)%mesh%n, ll, pp_, gg))
+            ! +U: the d channel of V + V_sigma.  Its radial functions at E_nu = e_nu + V_sigma are those of V at e_nu (y above),
+            ! so E_nu and C move by V_sigma and nothing else changes (asr_hubbard; exact, no refit)
+            if (ll == hubbard_l .and. hub_on(pp_)) call hubbard_shift(ppl, hubv(gg, pp_))
             cr(pp_)%pp(ll, gg) = ppl
             pps(pp_, gg)%enu(ll) = ppl%enu; pps(pp_, gg)%c(ll) = ppl%c; pps(pp_, gg)%sqrdel(ll) = ppl%sqrdel
             pps(pp_, gg)%p(ll) = ppl%p; pps(pp_, gg)%gamma(ll) = ppl%gamma; pps(pp_, gg)%alpha_rep(ll) = ppl%gamma
@@ -824,7 +905,7 @@ contains
               dosv(pp_, gg, ll) = dosv(pp_, gg, ll) - worbk(o, pcl(pp_)) * aimag(gz(nq + 1, o, pp_, gg)) / pi
               do j = 1, nq
                 do kk = 0, 2
-                  mo(pp_, gg, kk, ll) = mo(pp_, gg, kk, ll) - worbk(o, pcl(pp_)) * aimag(wq(j) * (zq(j) - enu(ll, gg, pp_))**kk &
+                  mo(pp_, gg, kk, ll) = mo(pp_, gg, kk, ll) - worbk(o, pcl(pp_)) * aimag(wq(j) * (zq(j) - pps(pp_, gg)%enu(ll))**kk &
                                                                                        * gz(j, o, pp_, gg)) / pi
                 end do
               end do
@@ -1190,7 +1271,7 @@ contains
       call gauss_legendre(nlam, xl, wl)
       xl = 0.5_dp * (1.0_dp + xl); wl = 0.5_dp * wl
       call contour(ef, zq, wq, nq)
-      ebot = minval(enu(:, 1:nsp, :)) - inp%ebot_offset
+      ebot = enu_low() - inp%ebot_offset
       call contour_nodes_closed(ebot - 3.0_dp, ebot, 0.05_dp, nba, nbv, zb, wb)
       ! drive deviations of the charge-excess model: the SRO drive itself, or dq / G00 in the random alloy
       if (res%uform) then
@@ -1420,7 +1501,7 @@ contains
       integer, intent(out) :: nq
       real(dp) :: ebot
       integer :: npl
-      ebot = minval(enu(:, 1:nsp, :)) - inp%ebot_offset
+      ebot = enu_low() - inp%ebot_offset
       if (inp%fermi_kt > 0.0_dp) then
         npl = fermi_npole(inp%fermi_kt); if (inp%fermi_poles > 0) npl = inp%fermi_poles
         nq = fermi_nodes_count(npl, inp%ncont, 16)
@@ -1434,6 +1515,17 @@ contains
       zq(nq + 1) = cmplx(efv, inp%ed_eta, dp); wq(nq + 1) = (0.0_dp, 0.0_dp)
     end subroutine contour
 
+    !> the lowest E_nu of the Hamiltonian (pps: with the +U shift of a d channel; without +U the lowest e_nu)
+    real(dp) function enu_low()
+      integer :: pp_, gg
+      enu_low = huge(1.0_dp)
+      do pp_ = 1, ncomp
+        do gg = 1, nsp
+          enu_low = min(enu_low, minval(pps(pp_, gg)%enu))
+        end do
+      end do
+    end function enu_low
+
     !> wb = valence electrons per site with energies in [ebot - 3 Ry, ebot], ebot = the bottom of the occupation contour: the
     !> integral of G over a closed path around that interval (arc through the upper half plane, 16 + 4 Gauss-Legendre nodes).
     !> G is analytic there when no state lies below ebot; then wb vanishes to quadrature accuracy.  A finite value is the weight
@@ -1445,7 +1537,7 @@ contains
       complex(dp), allocatable :: gz(:, :, :, :)
       real(dp) :: ebot
       integer :: j, o, gg, pp_
-      ebot = minval(enu(:, 1:nsp, :)) - inp%ebot_offset
+      ebot = enu_low() - inp%ebot_offset
       call contour_nodes_closed(ebot - 3.0_dp, ebot, 0.05_dp, na, nv, zq, wq)
       allocate (gz(na + nv, nomax, ncomp, nsp))
       call chain_greens(zq, gz, tbk=tb_below)
@@ -1934,7 +2026,8 @@ contains
       end do
     end subroutine dos_final
 
-    !> component potentials (with the nucleus) and E_nu: nspin, ncomp; per component z n r(n), E_nu(0:2) per spin, v(r_k, spin)
+    !> component potentials (with the nucleus) and E_nu: nspin, ncomp; per component z n r(n), E_nu(0:2) per spin, v(r_k, spin).
+    !> E_nu is e_nu of the radial equation in V (without the +U shift).  Optional blocks: the SRO drive u, the +U shift.
     subroutine write_potentials()
       integer :: u, pp_, gg, kk
       if (.not. par_root()) return
@@ -1951,12 +2044,17 @@ contains
         write (u, '(a)') '# u: drive of the SRO charge deviations (e), one value per component'
         write (u, '(*(es25.16))') ucur
       end if
+      if (nhub > 0) then                           ! +U: the shift of the next iteration; older readers skip this block
+        write (u, '(a)') '# hubbard: +U shift V_sigma of the d channel (Ry), one line per component, one value per spin'
+        do pp_ = 1, ncomp; write (u, '(2es25.16)') hubv(1:nsp, pp_); end do
+      end if
       close (u)
     end subroutine write_potentials
 
     subroutine read_potentials()
       integer :: u, pp_, gg, kk, nf, nspf, ncf, ios
       real(dp) :: zf, rf, vv2(2), ee(0:2, 2)
+      logical :: hload
       character(len=512) :: line
       open (newunit=u, file=trim(inp%pot_in), status='old', action='read', iostat=ios)
       if (ios /= 0) error stop 'class_scf: cannot open start_potential'
@@ -1982,15 +2080,32 @@ contains
         end do
         enu(:, 1:nsp, pp_) = ee(:, 1:nsp)
       end do
-      read (u, '(a)', iostat=ios) line              ! optional: the SRO drive u (written by runs with SRO)
-      if (ios == 0 .and. index(line, '# u:') == 1 .and. inp%sro) then
-        read (u, *, iostat=ios) vfl
-        if (ios == 0) then; ucur = vfl; uload = .true.; end if
-        vfl = 0.0_dp
-      end if
+      ! optional blocks: the SRO drive u (runs with SRO) and the +U shift (runs with +U).  A block this run does not use is
+      ! skipped; a block that is missing starts at zero.
+      hload = .false.
+      do
+        read (u, '(a)', iostat=ios) line
+        if (ios /= 0) exit
+        if (index(line, '# u:') == 1 .and. inp%sro) then
+          read (u, *, iostat=ios) vfl
+          if (ios == 0) then; ucur = vfl; uload = .true.; end if
+          vfl = 0.0_dp
+          if (ios /= 0) exit
+        else if (index(line, '# hubbard:') == 1) then
+          do pp_ = 1, ncomp
+            read (u, *, iostat=ios) vv2(1:nspf)
+            if (ios /= 0) exit
+            if (nspf == 1) vv2(2) = vv2(1)
+            if (hub_on(pp_)) then; hubv(:, pp_) = vv2; hload = .true.; end if
+          end do
+          if (nsp == 1) hubv(2, :) = hubv(1, :)
+          if (ios /= 0) exit
+        end if
+      end do
       close (u)
       if (vb) print '(3a)', '  start potentials from ', trim(inp%pot_in)
       if (vb .and. uload) print '(a)', '  SRO drive u from the start potential'
+      if (vb .and. hload) print '(a)', '  +U shift from the start potential'
     end subroutine read_potentials
   end subroutine class_scf
 

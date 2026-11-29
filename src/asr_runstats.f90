@@ -15,7 +15,7 @@ module asr_runstats
   private
   public :: run_timer_t, timer_start, timer_stop, wall_seconds, cpu_seconds
   public :: tb_setup, tb_params, tb_chains, tb_below, tb_dos, tb_bands, tb_density, tb_mix, tb_io, tb_spectral, tb_epi, tb_atom, n_tb, tb_name
-  public :: et_band, et_core, et_dc, et_hartree, et_xc, et_mad, et_sim, n_et, et_name
+  public :: et_band, et_core, et_dc, et_hartree, et_xc, et_mad, et_sim, et_hubbard, n_et, et_name
 
   !> timer buckets
   integer, parameter :: tb_setup = 1, &   !! graph, class operators, screening model, k-space clusters (once)
@@ -42,15 +42,16 @@ module asr_runstats
   !> neither the double counting nor the Hartree term holds them.
   integer, parameter :: et_band = 1, &    !! valence band energy sum_l (q1 + E_nu Q_l), Q_l the sphere charge of the channel
                         et_core = 2, &    !! sum of the core eigenvalues (relaxed core)
-                        et_dc = 3, &      !! double counting -int n v~_in
+                        et_dc = 3, &      !! double counting -int n v~_in, and with +U also -sum_sigma V_sigma,in N_sigma
                         et_hartree = 4, & !! sphere Hartree energy 1/2 int n V_H[n] of the electrons
                         et_xc = 5, &      !! exchange-correlation energy int n eps_xc[n]
                         et_mad = 6, &     !! Madelung energy 1/2 q V_M (sublattice-average charges; k-space: the cell charges)
                         et_sim = 7, &     !! screened energy of the charge deviations 1/2 q V_F (SIM; with SRO the drive form)
-                        n_et = 7
+                        et_hubbard = 8, & !! +U energy E_U = (U_eff/2) sum_sigma (N_sigma - N_sigma^2/5) of the output d charges
+                        n_et = 8
   character(len=*), parameter :: et_name(n_et) = [character(len=40) :: &
     'valence band energy', 'core eigenvalue sum', 'double counting -int n (v_in + 2Z/r)', 'sphere Hartree 1/2 int n V_H', &
-    'exchange-correlation int n eps_xc', 'Madelung 1/2 q V_M', 'screened deviations 1/2 q V_F']
+    'exchange-correlation int n eps_xc', 'Madelung 1/2 q V_M', 'screened deviations 1/2 q V_F', '+U energy E_U (d shell)']
 
   type :: run_timer_t
     real(dp) :: wall(n_tb) = 0.0_dp, cpu(n_tb) = 0.0_dp   !! seconds per bucket
