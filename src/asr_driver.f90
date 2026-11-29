@@ -14,8 +14,11 @@
 !>                  an empty sphere or the vacancy of a partly filled site (konfig [1, 2, 3, 4]: no core; occupations [0, 0]),
 !>                  hubbard_u, hubbard_j (eV; +U on the d shell with U_eff = U - J, asr_hubbard), hubbard_l (2 only)
 !>   [[sublattice]] name, positions = [[x, y, z], ...] (fractional coordinates of the decoration cell), species = ["A", ...],
-!>                  concentrations = [x_A, ...] (sum 1; may be omitted for one species)
-!>   [[site]]       (lattice = "cell") position = [x, y, z] (Cartesian, alat units), species = "<symbol>"
+!>                  concentrations = [x_A, ...] (sum 1; may be omitted for one species), radius (Bohr: the ASA sphere of the
+!>                  sublattice's sites, shared by all its species; on every sublattice or on none = equal spheres; the sphere
+!>                  volumes must fill the cell to 0.1 %, and are then scaled to fill it exactly, asr_crystal::fill_spheres)
+!>   [[site]]       (lattice = "cell") position = [x, y, z] (Cartesian, alat units), species = "<symbol>", radius (Bohr, as above;
+!>                  the sites of one class share one radius)
 !>   [[sro]]        (method = "asr") first-shell Warren-Cowley short-range order: sublattices = ["A", "B"] (optional with one
 !>                  sublattice), shell = 1, pairs = [["Fe", "Ni", alpha], ...] (one sublattice: unlike pairs, symmetric, diagonal
 !>                  derived; alpha > 0 = the pair avoids contact, 1 = never neighbours); see asr_sro
@@ -42,7 +45,8 @@
 !>                  U(c, s) with s >= c is computed and U(s, c) = U(c, s): fewer chains, no error measure),
 !>                  file (default "epi.toml": the pair tables)
 !>   [kspace]       (method = "kspace") nk, bz = "tetra"|"gauss", smear, sigma, trace, dos_nk, sphere_ratio (r_A / r_B of a B2
-!>                  structure; default 1 = equal spheres), alpha_scale (diagnostic: screening constants times this factor),
+!>                  structure; default 1 = equal spheres; the older form of radius on the two sublattices, which it excludes),
+!>                  alpha_scale (diagnostic: screening constants times this factor),
 !>                  std_alpha (diagnostic: the recursion's standard alpha instead of the hard-core alpha of sigma),
 !>                  second_order (diagnostic, default false: the orthogonal second-order
 !>                  H^(2) = E_nu + h - h o h of the recursion route, no h p h overlap, density M0 phi^2 + 2 M1 phi phidot +
@@ -61,7 +65,7 @@ module asr_driver
   use asr_input_lmto, only: lmto_species_t, lmto_input_t
   use asr_asa, only: core_shells_for, asa_class_result_t
   use asr_lmto_driver, only: run_lmto, atom_shells
-  use asr_crystal, only: structure_t, structure_init, ws_radius, cell_volume
+  use asr_crystal, only: structure_t, structure_init, ws_radius, cell_volume, det3, fill_spheres
   use asr_prototypes, only: prototype_structure, prototype_names
   use asr_sublattice, only: decoration_t, decoration_build, decoration_structure
   use asr_sro, only: sro_conditional
@@ -101,8 +105,9 @@ contains
     type(toml_error), allocatable :: perr
     integer :: i, j, k, slash, nsp, nsub, npos, nsc, period, nmax
     real(dp) :: x, alat, ratio, coa, c_ang, vec3(3, 3)
-    real(dp), allocatable :: pos(:, :), tpos(:, :)
+    real(dp), allocatable :: pos(:, :), tpos(:, :), rin(:), rs(:)
     integer, allocatable :: owner(:), towner(:)
+    logical, allocatable :: hrad(:)
     character(len=:), allocatable :: lat, xcs, edt, cen, str
     logical :: kspace, cell, decor, has_coa, has_pos, has_vec, is_cubic_dec, empty
     type(structure_t) :: proto_st
@@ -265,10 +270,13 @@ contains
       nullify (arr)
       call get_value(table, 'site', arr, requested=.false.)
       if (.not. associated(arr)) then; msg = 'lattice "cell" needs [[site]] entries'; return; end if
-      allocate (inp%li%site_pos(3, len(arr)), inp%li%site_sp(len(arr)))
+      allocate (inp%li%site_pos(3, len(arr)), inp%li%site_sp(len(arr)), rin(len(arr)), hrad(len(arr)))
+      rin = 0.0_dp
       do i = 1, len(arr)
         call get_value(arr, i, sp)
-        call check_keys(sp, ['position', 'species '], '[[site]]', msg); if (len(msg) > 0) return
+        call check_keys(sp, ['position', 'species ', 'radius  '], '[[site]]', msg); if (len(msg) > 0) return
+        hrad(i) = sp%has_key('radius')
+        if (hrad(i)) call get_value(sp, 'radius', rin(i), 0.0_dp)
         nullify (ka); call get_value(sp, 'position', ka, requested=.false.)
         if (.not. associated(ka)) then; msg = '[[site]] needs position = [x, y, z]'; return; end if
         if (len(ka) /= 3) then; msg = '[[site]] position needs 3 numbers'; return; end if
@@ -280,6 +288,24 @@ contains
         end do
         if (inp%li%site_sp(i) == 0) then; msg = '[[site]] species "'//str//'" is not a [[species]] symbol'; return; end if
       end do
+      ! sphere radii (Bohr): on every site or on none (equal spheres); one class (species, unless site_classes) has one sphere
+      if (any(hrad)) then
+        if (.not. all(hrad)) then; msg = '[[site]] radius must be given on every site or on none (equal spheres)'; return; end if
+        if (.not. inp%li%site_classes) then
+          do i = 1, size(rin)
+            do j = 1, i - 1
+              if (inp%li%site_sp(j) == inp%li%site_sp(i) .and. rin(j) /= rin(i)) then
+                msg = '[[site]] radius: the sites of one species share one potential and so one sphere; give them one radius, '// &
+                      'or set site_classes = true'
+                return
+              end if
+            end do
+          end do
+        end if
+        call fill_spheres(abs(det3(inp%li%cell_vec)) * inp%ci%alat**3, rin, msg)
+        if (len(msg) > 0) then; msg = '[[site]] radius (Bohr): '//msg; return; end if
+        inp%li%site_rad = rin
+      end if
     else
       if (table%has_key('site')) then; msg = '[[site]] entries need lattice = "cell"; a structure with sublattices takes [[sublattice]]'; return; end if
       nullify (arr)
@@ -287,11 +313,15 @@ contains
       if (.not. associated(arr)) then; msg = 'no [[sublattice]] given'; return; end if
       nsub = len(arr)
       allocate (inp%subname(nsub), inp%ci%nsc(nsub), inp%ci%spc(nsp, nsub), inp%ci%conc(nsp, nsub), pos(3, 0), owner(0))
+      allocate (rin(nsub), hrad(nsub)); rin = 0.0_dp
       inp%ci%spc = 0; inp%ci%conc = 0.0_dp
       do i = 1, nsub
         call get_value(arr, i, sp)
-        call check_keys(sp, ['name          ', 'positions     ', 'species       ', 'concentrations'], '[[sublattice]]', msg)
+        call check_keys(sp, ['name          ', 'positions     ', 'species       ', 'concentrations', 'radius        '], &
+                        '[[sublattice]]', msg)
         if (len(msg) > 0) return
+        hrad(i) = sp%has_key('radius')
+        if (hrad(i)) call get_value(sp, 'radius', rin(i), 0.0_dp)
         call get_value(sp, 'name', str, 'S'); inp%subname(i) = str
         nullify (ka)
         call get_value(sp, 'positions', ka, requested=.false.)
@@ -374,6 +404,16 @@ contains
       end if
       if (kspace .and. nmax > 1) then
         msg = 'method = "kspace" needs an ordered structure (one species per sublattice); disorder runs with method = "asr"'; return
+      end if
+      ! sphere radii (Bohr): one per sublattice, shared by its sites and by all species on it; on every sublattice or on none
+      ! (equal spheres of the average WS radius)
+      if (any(hrad)) then
+        if (.not. all(hrad)) then; msg = '[[sublattice]] radius must be given on every sublattice or on none (equal spheres)'; return; end if
+        rs = rin(inp%ci%st%label)
+        call fill_spheres(cell_volume(inp%ci%st) * inp%ci%alat**3, rs, msg)
+        if (len(msg) > 0) then; msg = '[[sublattice]] radius (Bohr): '//msg; return; end if
+        allocate (inp%ci%srad(nsub))
+        do k = 1, nsub; inp%ci%srad(k) = rs(findloc(inp%ci%st%label, k, 1)); end do
       end if
     end if
     ! the electrons of the cell come from the atoms: a structure of empty spheres (z = 0) only has none
@@ -556,6 +596,9 @@ contains
       inp%li%mixing = inp%ci%beta; inp%li%tolerance = inp%ci%tol; inp%li%maxit = inp%ci%maxit; inp%li%zeta0 = inp%ci%zeta0
       inp%li%relativistic = inp%ci%relativistic
       inp%li%emin = inp%emin; inp%li%emax = inp%emax; inp%li%npoints = inp%npoints; inp%li%dos_smear = inp%eta
+      if (abs(ratio - 1.0_dp) > 1.0e-12_dp .and. (allocated(inp%ci%srad) .or. allocated(inp%li%site_rad))) then
+        msg = '[kspace] sphere_ratio and radius exclude each other: give radius on every [[sublattice]] instead'; return
+      end if
       if (cell) then
         if (abs(ratio - 1.0_dp) > 1.0e-12_dp) then; msg = '[kspace] sphere_ratio needs a decorated B2 structure'; return; end if
         inp%li%lattice = 'cell'; inp%li%species = inp%species
@@ -564,6 +607,9 @@ contains
       else
         call kspace_structure_cell(inp%ci%st, inp%species, inp%ci%spc(1, :), inp%subname, ratio, inp%li, msg)
       end if
+      if (len(msg) > 0) return
+      ! one class per sublattice (site_sp): the sphere of the sublattice
+      if (allocated(inp%ci%srad)) inp%li%site_rad = inp%ci%srad(inp%li%site_sp)
     end if
   end subroutine read_run_input
 
@@ -895,6 +941,8 @@ contains
         real(count(inp%ci%st%label == p), dp) / real(inp%ci%st%nb, dp), '  species: ', &
         (trim(inp%species(inp%ci%spc(ie, p))%symbol)//' ', ie=1, inp%ci%nsc(p))
     end do
+    if (allocated(inp%ci%srad)) print '(a,*(a,f8.5))', '  sphere radius S(Bohr) per sublattice (space filling):', &
+      (' '//trim(inp%subname(p))//' ', inp%ci%srad(p), p=1, inp%ci%st%nlabel)
     inp%ci%ndos = inp%npoints; inp%ci%dos_emin = inp%emin; inp%ci%dos_emax = inp%emax; inp%ci%dos_eta = inp%eta
     t_scf = rep_wall()
     call class_scf(inp%ci, res, verbose=.true.)
@@ -1353,6 +1401,8 @@ contains
     do kap = 1, rep%nsub
       rep%sub(kap)%name = inp%subname(kap)
       rep%sub(kap)%frac = real(count(inp%ci%st%label == kap), dp) / real(inp%ci%st%nb, dp)
+      rep%sub(kap)%sws = avw
+      if (allocated(inp%ci%srad)) rep%sub(kap)%sws = inp%ci%srad(kap)
       rep%sub(kap)%nspec = inp%ci%nsc(kap)
       allocate (rep%sub(kap)%species(rep%sub(kap)%nspec), rep%sub(kap)%conc(rep%sub(kap)%nspec))
       do i = 1, rep%sub(kap)%nspec
@@ -1360,6 +1410,8 @@ contains
         rep%sub(kap)%conc(i) = inp%ci%conc(i, kap)
       end do
     end do
+
+    rep%equal_spheres = all(abs(rep%sub(:)%sws - avw) <= 1.0e-12_dp * avw)
 
     ! Components
     allocate (rep%comp(res%ncomp))
@@ -1372,7 +1424,7 @@ contains
       rep%comp(p)%valence = inp%species(res%comp_spec(p))%nval
       rep%comp(p)%concentration = res%comp_x(p)
       rep%comp(p)%weight_per_site = res%comp_w(p)
-      rep%comp(p)%sws = avw
+      rep%comp(p)%sws = rep%sub(res%comp_cls(p))%sws
       rep%comp(p)%qnet = res%comp(p)%qnet
       rep%comp(p)%moment = res%comp(p)%moment
       rep%comp(p)%enu = res%comp(p)%enu

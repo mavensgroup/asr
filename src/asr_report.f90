@@ -66,6 +66,7 @@ module asr_report
   type :: rep_sublattice_t
     character(len=16) :: name = ''
     real(dp) :: frac = 1.0_dp
+    real(dp) :: sws = 0.0_dp               !! ASA sphere radius of its sites (Bohr)
     integer :: nspec = 0
     character(len=8), allocatable :: species(:)
     real(dp), allocatable :: conc(:)
@@ -222,8 +223,9 @@ module asr_report
     real(dp) :: cell_vol = 0.0_dp         !! Bohr^3
     integer :: period = 1
     integer :: nsite = 1
-    real(dp) :: sws_avg = 0.0_dp
+    real(dp) :: sws_avg = 0.0_dp          !! average WS radius w (Bohr): cell volume per site
     logical :: is_space_filling = .true.
+    logical :: equal_spheres = .true.     !! recursion: every sphere has the radius w; otherwise one radius per sublattice (sub%sws)
     integer :: nsub = 0
     type(rep_sublattice_t), allocatable :: sub(:)
     integer :: nat = 0
@@ -611,12 +613,12 @@ contains
         call wline(u, line)
       end do
       call kv(u, 'sites per cell', trim(itoa(r%nsite)))
-      call kv(u, 'sphere radius S', trim(ftoa(r%sws_avg, 6)) // ' Bohr  (equal spheres, space filling)')
+      call sphere_kv()
       vsite = r%cell_vol / real(max(1, r%nsite), dp)
       call kv(u, 'volume per site', trim(ftoa(vsite, 5)) // ' Bohr^3  (' // trim(ftoa(vsite * bohr_to_ang**3, 5)) // ' Angstrom^3)')
     else
       call kv(u, 'decoration cell', trim(itoa(r%period)) // '^3 conventional cubes;  sites ' // trim(itoa(r%nsite)))
-      call kv(u, 'sphere radius S', trim(ftoa(r%sws_avg, 6)) // ' Bohr  (equal spheres, space filling)')
+      call sphere_kv()
       vsite = r%cell_vol / real(max(1, r%nsite), dp)
       call kv(u, 'volume per site', trim(ftoa(vsite, 5)) // ' Bohr^3  (' // trim(ftoa(vsite * bohr_to_ang**3, 5)) // ' Angstrom^3)')
     end if
@@ -640,6 +642,20 @@ contains
         end if
         call wline(u, line)
       end do
+      if (.not. r%equal_spheres) then
+        call wline(u, '')
+        call wline(u, ' sublattice      S [Bohr]       S / w    sphere volume / cell volume')
+        call wline(u, ' ' // repeat('-', 69))
+        vsph = 0.0_dp
+        do k = 1, size(r%sub)
+          vsph = vsph + r%sub(k)%frac * (r%sub(k)%sws / r%sws_avg)**3
+          write (line, '(1x,a10,f14.5,f12.5,f18.5)') r%sub(k)%name, r%sub(k)%sws, r%sub(k)%sws / r%sws_avg, &
+            r%sub(k)%frac * (r%sub(k)%sws / r%sws_avg)**3
+          call wline(u, line)
+        end do
+        write (line, '(1x,a10,26x,f18.5)') 'sum       ', vsph
+        call wline(u, line)
+      end if
     end if
 
     if (allocated(r%sites) .and. r%nat > 0) then
@@ -652,6 +668,16 @@ contains
         call wline(u, line)
       end do
     end if
+  contains
+    !> the sphere radius line of the recursion: one radius, or one per sublattice (table below the sublattices)
+    subroutine sphere_kv()
+      if (r%equal_spheres) then
+        call kv(u, 'sphere radius S', trim(ftoa(r%sws_avg, 6)) // ' Bohr  (equal spheres, space filling)')
+      else
+        call kv(u, 'sphere radius S', 'per sublattice (below), space filling;  average w ' // &
+                trim(ftoa(r%sws_avg, 6)) // ' Bohr')
+      end if
+    end subroutine sphere_kv
   end subroutine rep_structure
 
   !> Section 4.5: Short-range order (only with [[sro]]): P(j|i) and Warren-Cowley alpha in blocks of 7 species, then the
@@ -1315,6 +1341,7 @@ contains
       write (u, '(a,a,a)') '      "species": "', trim(r%comp(p)%species), '",'
       write (u, '(a,a,a)') '      "sublattice": "', trim(r%comp(p)%subname), '",'
       write (u, '(a,f6.1,a)') '      "z": ', r%comp(p)%z, ','
+      write (u, '(a,es24.16,a)') '      "sphere_radius_bohr": ', r%comp(p)%sws, ','
       write (u, '(a,f8.4,a)') '      "concentration": ', r%comp(p)%concentration, ','
       write (u, '(a,f8.4,a)') '      "weight_per_site": ', r%comp(p)%weight_per_site, ','
       write (u, '(a,es24.16,a)') '      "qnet_e": ', r%comp(p)%qnet, ','

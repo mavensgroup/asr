@@ -302,6 +302,31 @@ contains
     close (u, status='delete')
     call check(all_le_90, 'non-cubic structure report: all lines <= 90 chars')
     call check(has_struct .and. .not. has_banner, 'non-cubic structure report: primitive vectors printed, no conventional cubes')
+
+    ! Unequal spheres (one radius per sublattice): the radii, S / w and the volume shares (sum 1), no "equal spheres"
+    call make_synthetic_run(rep, 1, 1, has_sro=.false.)
+    rep%lattice = 'nias'; rep%period = 0; rep%nsite = 6; rep%nsub = 3
+    deallocate (rep%sub); allocate (rep%sub(3))
+    rep%sub(:)%name = ['cat', 'an ', 'E  ']; rep%sub(:)%frac = 1.0_dp / 3.0_dp
+    rep%sub(:)%sws = rep%sws_avg * [1.05_dp, 1.12_dp, 0.0_dp]
+    rep%sub(3)%sws = rep%sws_avg * (3.0_dp - 1.05_dp**3 - 1.12_dp**3)**(1.0_dp / 3.0_dp)
+    rep%equal_spheres = .false.
+    fname = 'test_es_rep.out'
+    call rep_write_report(rep, fname)
+    open (newunit=u, file=fname, status='old', action='read', iostat=ios)
+    all_le_90 = (ios == 0); has_struct = .false.; has_banner = .false.; has_scf = .false.
+    do
+      read (u, '(a)', iostat=ios) line
+      if (ios /= 0) exit
+      if (len_trim(line) > 90) all_le_90 = .false.
+      if (index(line, 'S / w') > 0 .and. index(line, 'sphere volume / cell volume') > 0) has_struct = .true.
+      if (index(line, 'equal spheres') > 0) has_banner = .true.
+      if (index(line, ' sum ') == 1 .and. index(line, '1.00000') > 0) has_scf = .true.
+    end do
+    close (u, status='delete')
+    call check(all_le_90, 'unequal spheres report: all lines <= 90 chars')
+    call check(has_struct .and. .not. has_banner, 'unequal spheres report: radius table per sublattice, no "equal spheres"')
+    call check(has_scf, 'unequal spheres report: the volume shares add up to 1')
   end subroutine test_layouts
 
   subroutine test_per_spin_conversion()

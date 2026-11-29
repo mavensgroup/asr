@@ -41,6 +41,8 @@ sphere still has a potential, a valence charge (from the neighbours) and its own
 * There is no free atom. The start potential is the constant \(-0.5\) Ry with \(E_\nu=-0.4\) Ry and no spin splitting;
   the first iteration fills the sphere from the neighbours.
 * `hubbard_u` needs an atom (`z > 0`). The structure needs at least one atom.
+* Empty spheres usually need unequal sphere radii: give `radius` on every `[[sublattice]]`
+  ([Sphere radii](structure.html#sphere-radii)).
 
 ```toml
 [[species]]

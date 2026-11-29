@@ -30,6 +30,7 @@ concentrations on each sublattice. The same blocks run under both methods.
 | `positions` | cubic lattices and `cell` | `[[x, y, z], …]`, fractional coordinates of the decoration cell (or of the prototype cell). Optional for a named prototype: see below |
 | `species` | yes | Species symbols (each a `[[species]]`); no duplicates within a sublattice |
 | `concentrations` | with > 1 species | Same length as `species`; each > 0; sum to 1. May be omitted for one species |
+| `radius` | no | ASA sphere radius of the sublattice's sites, in **Bohr**, shared by all its species. On every sublattice or on none (equal spheres). See [Sphere radii](#sphere-radii) |
 
 One species on every sublattice is an ordered compound. Several species on a
 sublattice is disorder on that sublattice. Any mix of the two is allowed
@@ -101,12 +102,50 @@ species = ["As"]
     (charges to 0.007 e, moments to about 1 %). Antiferromagnetic order with the two cation sites on separate sublattices,
     vacancies and empty spheres, and short-range order on more than one sublattice are not validated yet.
 
+## Sphere radii
+
+By default every site has the same ASA sphere: the average Wigner-Seitz radius \(w\), with
+\(\tfrac{4\pi}{3}w^3\) = cell volume / number of sites. This default is unchanged bit for bit.
+
+`radius` on every `[[sublattice]]` sets one sphere radius per sublattice by hand, in Bohr (the unit in which the report
+prints every radius). The sphere belongs to the site. All species on a sublattice share it, so a metal and a vacancy on
+one partly filled site have one sphere. Empty spheres ([species with `z = 0`](hamiltonian.html#empty-spheres-and-vacancies))
+on interstitial sites usually need smaller radii than the atoms.
+
+The spheres must fill the cell:
+
+\[
+\sum_{\text{sites } i}\tfrac{4\pi}{3}S_i^3=V_\text{cell}.
+\]
+
+The reader counts every site of a sublattice. Radii whose volumes add up to the cell volume within 0.1 % are accepted.
+This is 0.03 % in the radii, so radii with three decimals in Bohr pass. The reader then scales them by one common factor so
+that they fill the cell exactly. The ratios stay as given, and the result does not depend on the number of digits. Radii
+outside the tolerance are an input error; the message gives the factor that would fill the cell. The report lists the radii
+it uses, \(S/w\) and the volume share of each sublattice.
+
+The same radii hold for `method = "asr"` and `method = "kspace"`. In the recursion the radial mesh of every component ends
+at the radius of its sublattice: the potential parameters, the sphere Hartree term \(2q/S\) and the core are those of its
+own sphere. The Madelung matrix depends only on the positions. The length scale of the structure constants and of the
+parameters stays \(w\).
+
+```toml
+[[sublattice]]
+name = "anion"
+species = ["Te"]
+radius = 3.05          # Bohr
+```
+
+Automatic radii (from the overlap or from neutral spheres) are not implemented yet.
+
 ## `[[site]]` (general cell, k-space only)
 
 `lattice = "cell"` takes one `[[site]]` per atom: `position = [x, y, z]`
 (Cartesian, `alat` units) and `species` (a `[[species]]` symbol). Use it for
 special quasirandom structures ([SQS generation](../guides/sqs.html)) as an
-ordered-supercell cross-check of the recursion.
+ordered-supercell cross-check of the recursion. `radius` (Bohr) on every site or on none sets the spheres as on
+`[[sublattice]]`. The sites of one species share one potential (one class), so they need one radius, unless
+`site_classes = true`.
 
 ```toml
 [structure]

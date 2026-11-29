@@ -18,7 +18,7 @@ reference of the recursion. Disorder needs `method = "asr"`.
 | `sigma` | `0.7` | Hard-core screening radius of the \(\alpha\) representation |
 | `trace` | `false` | Verbose iteration trace |
 | `dos_nk` | `24` | k mesh of the DOS, independent of the SCF mesh |
-| `sphere_ratio` | `1` | B2 only: sphere-radius ratio \(r_A/r_B\) (1 = equal spheres) |
+| `sphere_ratio` | `1` | B2 only: sphere-radius ratio \(r_A/r_B\) (1 = equal spheres). The older form of `radius` on the two sublattices ([Sphere radii](structure.html#sphere-radii)); the two exclude each other |
 
 Diagnostics:
 

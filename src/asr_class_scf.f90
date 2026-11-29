@@ -2,7 +2,11 @@
 !> asr_augcls + asr_edc): ordered compounds, partial (sublattice) disorder and multicomponent alloys.  Collinear spin.
 !>
 !> A component p = (sublattice kappa, chemical species s) has its own potential, E_nu and potential parameters; its weight per
-!> site is w_p = f_kappa x_{s,kappa} (f_kappa: fraction of the sites on sublattice kappa).  Equal ASA spheres (one common S).
+!> site is w_p = f_kappa x_{s,kappa} (f_kappa: fraction of the sites on sublattice kappa).  The ASA sphere belongs to the site:
+!> every component of sublattice kappa has the radius S_kappa (inp%srad; default: equal spheres of the average WS radius w).  The
+!> radial mesh of a component ends at its S_kappa, so the potential parameters and the sphere Hartree term (2 q / S_kappa) are
+!> those of its own sphere.  w stays the length scale of the structure constants and of the parameters ((S/w)^(2l+1)); the
+!> screening constants are one set for all sites (standard_alpha, in units of w), as in k space with std_alpha.
 !> Per iteration:  component potentials -> potential parameters -> for every sublattice one class operator with the origin on
 !> that sublattice; for every component p of it the start site is frozen to p and the operator re-parametrised with p's Delta
 !> (asr_edc_setup) -> G_p(z) on the Fermi contour, one start orbital per orbital group of the site (cubic: s, p_z, t2g, e_g)
@@ -88,6 +92,9 @@ module asr_class_scf
     real(dp), allocatable :: sro_cond(:, :, :, :)       !! sro_cond(k, k', kappa, kappa') = P(species k' on a first-shell site of
                                                         !! sublattice kappa' | species k at a site of kappa)
     real(dp) :: alat = 0.0_dp                          !! graph lattice constant (Bohr)
+    !> ASA sphere radius of every sublattice (Bohr), shared by all components on it; space filling (asr_driver, fill_spheres).
+    !> Not allocated: equal spheres of the average WS radius.
+    real(dp), allocatable :: srad(:)
     character(len=8) :: lattice = 'bcc', xc = 'vbh'
     real(dp) :: rcl = 1.2_dp, rinv = 0.0_dp            !! kept S^alpha range, inversion cluster radius (alat)
     integer :: nlevels = 4, nrec = 0, maxrank = 1, flip_radius = 99, ncont = 32
@@ -235,7 +242,7 @@ contains
     real(dp), allocatable :: xin(:), xout(:), xnext(:), wmix(:), nval(:, :), ncore(:, :), ntot(:), vh(:), vxc(:, :), rho(:, :), exc(:)
     real(dp), allocatable :: tmp(:), cum(:), yc(:, :, :), vtmp(:, :), etmp(:, :), esum(:)
     real(dp) :: alpha(0:2), c, avw, rmin, fs, nelec, ef, nn, dvc, dv, e, elo, ehi, flo, fhi, vm, qcell, rlo, rhi, etot, ep, br
-    real(dp) :: ef_in, r2n, denu, rdv, efshift
+    real(dp) :: ef_in, r2n, denu, rdv, efshift, rsph
     integer :: npass, efmode, pdv, sgdv, kdv
     real(dp), allocatable :: molo(:, :, :, :), mohi(:, :, :, :), dslo(:, :, :), dshi(:, :, :)
     integer, allocatable :: pk(:), zsh(:, :)
@@ -334,11 +341,16 @@ contains
     call structure_madelung(st, inp%alat, phimad)
     allocate (qbar(ncls))
     call xc_init(xf, inp%xc)
-    ! ---- meshes and atomic starts (equal spheres)
+    ! ---- meshes (each ending at the sphere radius of the component's sublattice) and atomic starts
     allocate (cr(ncomp), enu(0:2, 2, ncomp), pps(ncomp, 2)); enu = 0.0_dp
     nmax = 0
+    if (allocated(inp%srad)) then
+      if (size(inp%srad) /= ncls) error stop 'class_scf: srad needs one sphere radius per sublattice'
+    end if
     do p = 1, ncomp
-      call make_radmesh(inp%spec(psp(p))%z, avw, 0.012_dp, cr(p)%mesh, c)
+      rsph = avw
+      if (allocated(inp%srad)) rsph = inp%srad(pcl(p))
+      call make_radmesh(inp%spec(psp(p))%z, rsph, 0.012_dp, cr(p)%mesh, c)
       n = cr(p)%mesh%n; nmax = max(nmax, n)
       allocate (cr(p)%v(n, nsp), cr(p)%nrad(n, nsp))
       ai%alat = inp%alat; ai%xc = inp%xc; ai%relativistic = inp%relativistic; ai%nspin = nsp; ai%zeta0 = inp%zeta0

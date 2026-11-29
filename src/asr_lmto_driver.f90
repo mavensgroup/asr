@@ -78,7 +78,18 @@ contains
       if (inp%site_classes) then; cell%isp = [(ia, ia=1, cell%nat)]; else; cell%isp = inp%site_sp; end if
     end if
     call setup_cell(cell)
-    if (inp%lattice == 'b2') then
+    if (allocated(inp%site_rad)) then              ! radii per site from the input (one radius per class, space filling)
+      if (size(inp%site_rad) /= cell%nat) error stop 'run_lmto: site_rad needs one radius per site'
+      do ic = 1, ncl
+        ia = findloc(cell%isp, ic, 1)
+        ai%cls(ic)%sws = cell%w * ai%alat
+        if (ia > 0) ai%cls(ic)%sws = inp%site_rad(ia)
+      end do
+      do ia = 1, cell%nat
+        if (abs(inp%site_rad(ia) - ai%cls(cell%isp(ia))%sws) > 1.0e-12_dp * ai%cls(cell%isp(ia))%sws) &
+          error stop 'run_lmto: two sites of one class have different sphere radii'
+      end do
+    else if (inp%lattice == 'b2') then
       vcell = ai%alat**3
       sb = (vcell / (4.0_dp * pi / 3.0_dp * (1.0_dp + inp%ratio**3)))**(1.0_dp / 3.0_dp); sa = inp%ratio * sb
       ai%cls(1)%sws = sa; ai%cls(2)%sws = sb
