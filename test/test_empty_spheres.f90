@@ -7,10 +7,13 @@
 !>      sublattice reaches every one of its sites (with its multiplicity) and the k-space cell; [[site]] radius; sphere_ratio and
 !>      radius exclude each other; the potential parameters of a sphere scale with (S/w)^(2l+1) at fixed S.
 !>  (E) the sphere volumes must fill the cell to 0.1 %; accepted radii are scaled to fill it exactly, the others are rejected.
+!>  (C) screening constants with unequal spheres: k space with std_alpha has the recursion's one standard set on every class,
+!>      whatever its radius (the recursion = k space cross-check); the default hard-core set follows the sphere, (S/w)^(2l+1).
 program test_empty_spheres
   use asr_kinds, only: dp, pi
   use asr_driver, only: run_input_t, read_run_input, class_species
-  use asr_asa, only: asa_input_t, atomic_start
+  use asr_asa, only: asa_input_t, atomic_start, class_alpha
+  use asr_strconst, only: standard_alpha
   use asr_atom, only: shell_t
   use asr_radial, only: radmesh_t, make_radmesh, c_ry, c_nonrel
   use asr_potpar, only: potpar_l_t, potpar_at_enu, band_window, clamp_enu
@@ -38,6 +41,7 @@ program test_empty_spheres
   call radius_input()
   call site_radius_input()
   call potpar_scaling()
+  call screening_sets()
   call report()
 
 contains
@@ -306,6 +310,31 @@ contains
     end do
     call check(err < 1.0e-13_dp, '(B) potential parameters of a sphere S scale with (S/w)^(2l+1) (gamma, Delta); C, p unchanged')
   end subroutine potpar_scaling
+
+  !> (C) the screening constants of k-space classes with unequal spheres
+  subroutine screening_sets()
+    real(dp), parameter :: w = 2.9_dp, ratio(3) = [1.15_dp, 1.0_dp, 0.75_dp]
+    type(asa_input_t) :: ai
+    real(dp) :: al(0:2, 3), err
+    integer :: ic, l
+    allocate (ai%cls(3))
+    do ic = 1, 3; ai%cls(ic)%sws = ratio(ic) * w; end do
+    ai%std_alpha = .true.; ai%alpha_scale = 1.0_dp
+    do ic = 1, 3; al(:, ic) = class_alpha(ai, ic, w); end do
+    call check(all(al == spread(standard_alpha(), 2, 3)), '(C) std_alpha: the standard set on every class, whatever its radius')
+    ai%alpha_scale = 1.1_dp
+    call check(all(class_alpha(ai, 3, w) == 1.1_dp * standard_alpha()), '(C) std_alpha with alpha_scale')
+    ai%std_alpha = .false.; ai%alpha_scale = 1.0_dp; ai%sigma = 0.7_dp
+    do ic = 1, 3; al(:, ic) = class_alpha(ai, ic, w); end do
+    err = 0.0_dp
+    do ic = 1, 3
+      do l = 0, 2
+        err = max(err, abs(al(l, ic) / al(l, 2) - ratio(ic)**(2 * l + 1)))
+        err = max(err, abs(al(l, ic) - (0.7_dp * ratio(ic))**(2 * l + 1) / (2.0_dp * (2 * l + 1))))
+      end do
+    end do
+    call check(err < 1.0e-14_dp, '(C) default: hard spheres sigma S, alpha_l scales with (S/w)^(2l+1)')
+  end subroutine screening_sets
 
   !> the CsCl-type text with radius r1 on sublattice "a" and r2 on "e"
   function with_radii(text, r1, r2) result(t)

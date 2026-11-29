@@ -25,6 +25,7 @@ module asr_asa
   implicit none
   private
   public :: asa_class_t, asa_input_t, asa_class_result_t, asa_result_t, asa_scf, core_shells_for, asa_dos, atomic_start, bands_moments
+  public :: class_alpha
 
   type :: asa_class_t
     real(dp) :: z = 0.0_dp
@@ -98,6 +99,23 @@ module asr_asa
 
 contains
 
+  !> Screening constants (s, p, d) of class ic in units of w^(2l+1), w = avw the average WS radius (Bohr), times alpha_scale.
+  !> Default: hard spheres of radius sigma S_ic, alpha_l = (sigma S_ic / w)^(2l+1) / (2 (2l+1)) (alpha_from_sigma), so the set
+  !> follows the sphere of the class.  std_alpha: the recursion's one standard set for every class, whatever its radius; with
+  !> second_order this is the H^(2) of route edc also for unequal spheres.  The full ASA problem (second_order = false) does not
+  !> depend on the choice, apart from the cluster truncation of S^alpha (manual, TB-LMTO-ASA, unequal spheres).
+  pure function class_alpha(inp, ic, avw) result(al)
+    type(asa_input_t), intent(in) :: inp
+    integer, intent(in) :: ic
+    real(dp), intent(in) :: avw
+    real(dp) :: al(0:2)
+    if (inp%std_alpha) then
+      al = inp%alpha_scale * standard_alpha()
+    else
+      al = inp%alpha_scale * alpha_from_sigma(inp%sigma, inp%cls(ic)%sws / avw)
+    end if
+  end function class_alpha
+
   function core_shells_for(nvl) result(sh)
     integer, intent(in) :: nvl(0:3)
     type(shell_t), allocatable :: sh(:)
@@ -166,8 +184,7 @@ contains
       call make_radmesh(inp%cls(ic)%z, inp%cls(ic)%sws, 0.012_dp, cr(ic)%mesh, c)
       n = cr(ic)%mesh%n
       allocate (cr(ic)%v(n, nsp), cr(ic)%nrad(n, nsp))
-      alpha_sp(:, ic) = inp%alpha_scale * alpha_from_sigma(inp%sigma, inp%cls(ic)%sws / avw)
-      if (inp%std_alpha) alpha_sp(:, ic) = inp%alpha_scale * standard_alpha()
+      alpha_sp(:, ic) = class_alpha(inp, ic, avw)
     end do
     allocate (cls(cell%nat))
     do ia = 1, cell%nat
@@ -721,8 +738,7 @@ contains
     ncl = size(inp%cls); nsp = inp%nspin; avw = cell%w * inp%alat
     allocate (alpha_sp(0:2, ncl), pps(ncl, nsp), olc(0:2, ncl, nsp), pa(0:2, ncl, nsp))
     do ic = 1, ncl
-      alpha_sp(:, ic) = inp%alpha_scale * alpha_from_sigma(inp%sigma, inp%cls(ic)%sws / avw)
-      if (inp%std_alpha) alpha_sp(:, ic) = inp%alpha_scale * standard_alpha()
+      alpha_sp(:, ic) = class_alpha(inp, ic, avw)
       do s = 1, nsp
         do l = 0, 2
           pps(ic, s)%enu(l) = res%cls(ic)%pp(l, s)%enu; pps(ic, s)%c(l) = res%cls(ic)%pp(l, s)%c

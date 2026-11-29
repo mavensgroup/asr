@@ -127,7 +127,8 @@ it uses, \(S/w\) and the volume share of each sublattice.
 The same radii hold for `method = "asr"` and `method = "kspace"`. In the recursion the radial mesh of every component ends
 at the radius of its sublattice: the potential parameters, the sphere Hartree term \(2q/S\) and the core are those of its
 own sphere. The Madelung matrix depends only on the positions. The length scale of the structure constants and of the
-parameters stays \(w\).
+parameters stays \(w\). The screening constants are discussed under
+[TB-LMTO-ASA](../hamiltonian/tb_lmto_asa.html#unequal-spheres).
 
 ```toml
 [[sublattice]]
