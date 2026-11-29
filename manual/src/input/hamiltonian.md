@@ -31,15 +31,15 @@ Concentrations are not here; they live in `[[sublattice]]`.
 ### Empty spheres and vacancies
 
 A species with `z = 0` and `nval = 0` has no nucleus, no core and no electrons of its own. It is an **empty sphere**: an
-ASA sphere on an interstitial site, which holds the charge that spills out of the atoms. The same species is the
-**vacancy** component of a partly filled site, as one more species in its `[[sublattice]]` with a concentration. Its
-sphere still has a potential, a valence charge (from the neighbours) and its own potential parameters.
+ASA sphere on an interstitial site. It holds the charge that spills out of the atoms. The same species is also the
+**vacancy** component of a partly filled site, as one more species in its `[[sublattice]]` with a concentration. Its sphere
+still has a potential, a valence charge (from the neighbours) and its own potential parameters.
 
-* `konfig` defaults to `[1, 2, 3, 4]`: the s, p and d branches without nodes, so there is no core. A `konfig` that implies
-  core states is rejected.
-* `occupations` defaults to `[0, 0]`. Other values are rejected.
-* There is no free atom. The start potential is the constant \(-0.5\) Ry with \(E_\nu=-0.4\) Ry and no spin splitting;
-  the first iteration fills the sphere from the neighbours.
+* `konfig` defaults to `[1, 2, 3, 4]`: the s, p and d branches without nodes, so no core. The reader rejects a `konfig`
+  with core states.
+* `occupations` defaults to `[0, 0]`. The reader rejects other values.
+* There is no free atom. The start potential is the constant \(-0.5\) Ry, with \(E_\nu=-0.4\) Ry and no spin splitting.
+  The first iteration fills the sphere from the neighbours.
 * `hubbard_u` needs an atom (`z > 0`). The structure needs at least one atom.
 * Empty spheres usually need unequal sphere radii: give `radius` on every `[[sublattice]]`
   ([Sphere radii](structure.html#sphere-radii)).
@@ -52,9 +52,10 @@ nval = 0
 ```
 
 !!! note "Screening of a vacancy"
-    In a partly filled site, the charge deviation of the vacancy component is screened by the same
-    screened-impurity term as that of any other component (`sim_beta`, [Electrostatics](../theory/scf_electrostatics.html)).
-    A screening model made for vacancies is not implemented.
+    In a partly filled site, the same screened-impurity term screens the charge deviation of the vacancy component as
+    that of any other component (`sim_beta`, [Electrostatics](../theory/scf_electrostatics.html)). Its radius \(R_1\) is the
+    first shell of the whole structure. Empty spheres on interstitial sites can shorten this shell. A screening model made
+    for vacancies is not implemented.
 
 ### DFT+U
 

@@ -19,8 +19,8 @@ module asr_crystal
   real(dp), parameter, public :: shell_rtol = 0.05_dp
 
   !> Relative tolerance of the ASA volume condition sum_i (4 pi / 3) S_i^3 = cell volume for sphere radii set by hand.  1e-3 in the
-  !> volume is 3.3e-4 in the radii.  Radii written with three decimals in Bohr pass for spheres above 1.5 Bohr, even when every
-  !> rounding error has the same sign.  A slip of 0.01 Bohr in one radius of a cell with a few sites does not pass.
+  !> volume is 3.3e-4 in the radii.  Radii with three decimals in Bohr pass for spheres above 1.5 Bohr, even with rounding errors
+  !> of one sign.  A slip of 0.01 Bohr in one radius of a cell with a few sites fails.
   real(dp), parameter, public :: sphere_fill_tol = 1.0e-3_dp
 
   type :: structure_t
@@ -115,9 +115,9 @@ contains
   end function ws_radius
 
   !> ASA spheres fill the cell.  r(nb): sphere radii of the basis sites (any length unit); vol: the cell volume in that unit cubed.
-  !> The radii are accepted when their volumes add up to vol within sphere_fill_tol.  They are then scaled by the one common
-  !> factor that makes the sum exact: a change below 3.3e-4 that keeps their ratios, so the result does not depend on how many
-  !> digits the input has.  msg is empty on success; otherwise it gives the volume ratio and the factor that would fill the cell.
+  !> Accepted radii have a volume sum within sphere_fill_tol of vol.  One common factor then scales them to an exact sum.  This
+  !> change is below 3.3e-4 and keeps their ratios.  The result therefore does not depend on the number of digits of the input.
+  !> msg is empty on success.  Otherwise it gives the volume ratio and the factor for a filled cell.
   subroutine fill_spheres(vol, r, msg)
     real(dp), intent(in) :: vol
     real(dp), intent(inout) :: r(:)

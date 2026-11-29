@@ -2,11 +2,12 @@
 !> asr_augcls + asr_edc): ordered compounds, partial (sublattice) disorder and multicomponent alloys.  Collinear spin.
 !>
 !> A component p = (sublattice kappa, chemical species s) has its own potential, E_nu and potential parameters; its weight per
-!> site is w_p = f_kappa x_{s,kappa} (f_kappa: fraction of the sites on sublattice kappa).  The ASA sphere belongs to the site:
-!> every component of sublattice kappa has the radius S_kappa (inp%srad; default: equal spheres of the average WS radius w).  The
-!> radial mesh of a component ends at its S_kappa, so the potential parameters and the sphere Hartree term (2 q / S_kappa) are
-!> those of its own sphere.  w stays the length scale of the structure constants and of the parameters ((S/w)^(2l+1)); the
-!> screening constants are one set for all sites (standard_alpha, in units of w), as in k space with std_alpha.
+!> site is w_p = f_kappa x_{s,kappa} (f_kappa: fraction of the sites on sublattice kappa).  The ASA sphere belongs to the site.
+!> Every component of sublattice kappa has the radius S_kappa (inp%srad; default: equal spheres of the average WS radius w).  The
+!> radial mesh of a component ends at its S_kappa.  The potential parameters and the sphere Hartree term (2 q / S_kappa) are
+!> therefore those of its own sphere.  w stays the length scale of the structure constants and of the parameters
+!> ((S/w)^(2l+1)).  The screening constants are one set for all sites (standard_alpha, in units of w), as in k space with
+!> std_alpha.
 !> Per iteration:  component potentials -> potential parameters -> for every sublattice one class operator with the origin on
 !> that sublattice; for every component p of it the start site is frozen to p and the operator re-parametrised with p's Delta
 !> (asr_edc_setup) -> G_p(z) on the Fermi contour, one start orbital per orbital group of the site (cubic: s, p_z, t2g, e_g)
@@ -92,7 +93,7 @@ module asr_class_scf
     real(dp), allocatable :: sro_cond(:, :, :, :)       !! sro_cond(k, k', kappa, kappa') = P(species k' on a first-shell site of
                                                         !! sublattice kappa' | species k at a site of kappa)
     real(dp) :: alat = 0.0_dp                          !! graph lattice constant (Bohr)
-    !> ASA sphere radius of every sublattice (Bohr), shared by all components on it; space filling (asr_driver, fill_spheres).
+    !> ASA sphere radius of every sublattice (Bohr), shared by all components on it, space filling (asr_driver, fill_spheres).
     !> Not allocated: equal spheres of the average WS radius.
     real(dp), allocatable :: srad(:)
     character(len=8) :: lattice = 'bcc', xc = 'vbh'

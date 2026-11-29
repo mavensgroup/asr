@@ -70,8 +70,8 @@ nothing depends on tabulated Clebsch–Gordan data.
 
 The spheres may have one radius per sublattice ([Sphere radii](../input/structure.html#sphere-radii)). The length
 scale \(w\) of \(K\), \(J\), \(S^0\) and \(\alpha\) stays the average Wigner-Seitz radius. Each sphere computes its
-parameters at its own radius \(S_R\). So \(\gamma_{Rl}\) and \(\Delta_{Rl}\) carry the factor \((S_R/w)^{2l+1}\), while
-\(C\) and \(p\) do not (`test_empty_spheres` checks this scaling).
+parameters at its own radius \(S_R\). Its \(\gamma_{Rl}\) and \(\Delta_{Rl}\) therefore carry the factor
+\((S_R/w)^{2l+1}\). Its \(C\) and \(p\) carry no such factor (`test_empty_spheres` checks this scaling).
 
 The two methods choose the screening constants differently:
 
@@ -83,15 +83,15 @@ The two methods choose the screening constants differently:
 
 With equal spheres every row is one set for all sites. The full ASA problem of `kspace` (without `second_order`) does
 not depend on \(\alpha\), apart from the truncation of \(S^\alpha\) on its cluster. \(H^{(2)}\) depends on \(\alpha\) at
-third order. So the recursion and `kspace` with `second_order = true` and `std_alpha = true` solve the same Hamiltonian
-for unequal spheres too, and this pair is the cross-check of an ordered structure with empty spheres.
+third order. The recursion and `kspace` with `second_order = true` and `std_alpha = true` therefore solve the same
+Hamiltonian for unequal spheres too. This pair is the cross-check of an ordered structure with empty spheres.
 
 !!! note "Small spheres and the standard set"
     The standard set is fixed in units of \(w\). Inside a small sphere it is large next to the sphere's own
-    \(\gamma\propto(S_R/w)^{2l+1}\): an empty sphere with \(S_R=0.75\,w\) sees the d constant 4.2 times larger than
-    an equal sphere does. The overlap \(o^\alpha\), the small parameter of \(H^{(2)}\), grows with \(\gamma-\alpha\), so the
-    third-order error of \(H^{(2)}\) is larger in small spheres. A set scaled with \((S_R/w)^{2l+1}\) per site would keep
-    the equal-sphere relation in every sphere. It is not implemented.
+    \(\gamma\propto(S_R/w)^{2l+1}\). An empty sphere with \(S_R=0.75\,w\) sees a d constant 4.2 times larger than an
+    equal sphere does. The overlap \(o^\alpha\) is the small parameter of \(H^{(2)}\). It grows with \(\gamma-\alpha\).
+    The third-order error of \(H^{(2)}\) is therefore larger in small spheres. A set scaled with \((S_R/w)^{2l+1}\) per
+    site would keep the equal-sphere relation in every sphere. It is not implemented.
 
 ## The Hamiltonian
 

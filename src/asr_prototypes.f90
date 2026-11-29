@@ -15,10 +15,10 @@ module asr_prototypes
 contains
 
   !> Structure of a named prototype.  c_over_a is required for 'hex' and 'nias'; 'hcp' defaults to the ideal sqrt(8/3).
-  !> optional_sites (output; give it to ask for them): the structure also holds the prototype's optional sites, as further labels
-  !> after the default ones, and optional_sites(b) is true for them.  Without the argument the structure is the default one.
-  !> Optional sites: 'nias' 2d (1/3, 2/3, 3/4), (2/3, 1/3, 1/4), the interstitial sites (empty spheres, or the extra cations of a
-  !> partly filled interstitial site).  The other prototypes have none.  msg is empty on success.
+  !> optional_sites (output; its presence asks for them): the structure also holds the prototype's optional sites, as further
+  !> labels after the default ones.  optional_sites(b) is true for them.  Without the argument the structure is the default one.
+  !> Optional sites: 'nias' 2d (1/3, 2/3, 3/4), (2/3, 1/3, 1/4), the interstitial sites (for empty spheres, or for the extra
+  !> cations of a partly filled interstitial site).  The other prototypes have none.  msg is empty on success.
   subroutine prototype_structure(name, s, msg, c_over_a, optional_sites)
     character(len=*), intent(in) :: name
     type(structure_t), intent(out) :: s

@@ -633,9 +633,10 @@ contains
     end if
   end subroutine read_run_input
 
-  !> Nuclear charge and valence of one [[species]] entry.  An atom has z > 0 and 1 <= nval <= z.  z = 0 is an empty sphere (or the
-  !> vacancy component of a partly filled site): no nucleus, no core, no electrons of its own (nval = 0).  It still has its own
-  !> potential, valence charge (from the neighbours) and potential parameters.  Every other combination is an input error.
+  !> Nuclear charge and valence of one [[species]] entry.  An atom has z > 0 and 1 <= nval <= z.  z = 0 is an empty sphere, or
+  !> the vacancy component of a partly filled site.  It has no nucleus, no core and no electrons of its own (nval = 0).  It still
+  !> has its own potential, valence charge (from the neighbours) and potential parameters.  Every other combination is an
+  !> input error.
   subroutine check_species_charge(spec, msg)
     type(lmto_species_t), intent(in) :: spec
     character(len=:), allocatable, intent(inout) :: msg
@@ -866,9 +867,9 @@ contains
     if (li%lattice == 'b2') li%species = [li%species(li%site_sp(1)), li%species(li%site_sp(2))]
   end subroutine kspace_structure_cell
 
-  !> Match explicit fractional positions pos(3, n) with sublattice labels owner(1:n) against a prototype structure p whose sites
-  !> opt(b) are optional.  Every other site must belong to one sublattice; an optional site that no position names is left out.
-  !> Without optional sites in pos the structure is the default one, sites in the prototype's order.
+  !> Match explicit fractional positions pos(3, n) with sublattice labels owner(1:n) against a prototype structure p with the
+  !> optional sites opt(b).  Every other site must belong to one sublattice.  An optional site without a position is left out.
+  !> Without optional sites in pos the structure is the default one, with the sites in the prototype's order.
   subroutine match_prototype_positions(p, opt, pos, owner, nsub, s, msg)
     use asr_crystal, only: same_frac
     type(structure_t), intent(in) :: p

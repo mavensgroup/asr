@@ -77,13 +77,13 @@ The prototypes use the cell \(\mathbf a_1=(1,0,0)\), \(\mathbf a_2=(-\tfrac12,\t
 | `hcp` | \((0,0,0)\), \((\tfrac13,\tfrac23,\tfrac12)\) | one sublattice holds both sites; or two, one site each |
 | `nias` | cation 2a: \((0,0,0)\), \((0,0,\tfrac12)\); anion 2c: \((\tfrac13,\tfrac23,\tfrac14)\), \((\tfrac23,\tfrac13,\tfrac34)\); optional interstitial 2d: \((\tfrac13,\tfrac23,\tfrac34)\), \((\tfrac23,\tfrac13,\tfrac14)\) | first `[[sublattice]]` = cation, second = anion; or four, one site each. With the 2d sites: a third `[[sublattice]]` = 2d; or six, one site each |
 
-Without `positions` the sublattices take the prototype's sites in this order. The optional sites are used when the number
-of sublattices asks for them; without them the structure is the one of before. With `positions` (given on every sublattice)
-each position must be a site of the prototype, and every site must belong to one sublattice, except an optional site that no
-position names, which is left out; this splits the sites in any other way. A structure outside the list takes
+Without `positions` the sublattices take the prototype's sites in this order. The number of sublattices decides about the
+optional sites. Without them the structure is the one of before. With `positions` (given on every sublattice) each position
+must be a site of the prototype. Every site must belong to one sublattice. The exception is an optional site without a
+position: the reader leaves it out. Positions split the sites in any other way. A structure outside the list takes
 `lattice = "cell"` with `vectors` and `[[sublattice]]` positions.
 
-The 2d sites are the interstitial sites of the NiAs structure: each has three anions in its plane and six cations above and
+The 2d sites are the interstitial sites of the NiAs structure. Each has three anions in its plane and six cations above and
 below. They hold empty spheres, or the extra cations of a partly filled interstitial site (a species and a vacancy on one
 sublattice). An ordered NiAs-type compound with empty spheres on 2d:
 
@@ -140,10 +140,10 @@ species = ["As"]
 By default every site has the same ASA sphere: the average Wigner-Seitz radius \(w\), with
 \(\tfrac{4\pi}{3}w^3\) = cell volume / number of sites. This default is unchanged bit for bit.
 
-`radius` on every `[[sublattice]]` sets one sphere radius per sublattice by hand, in Bohr (the unit in which the report
-prints every radius). The sphere belongs to the site. All species on a sublattice share it, so a metal and a vacancy on
-one partly filled site have one sphere. Empty spheres ([species with `z = 0`](hamiltonian.html#empty-spheres-and-vacancies))
-on interstitial sites usually need smaller radii than the atoms.
+`radius` on every `[[sublattice]]` sets one sphere radius per sublattice by hand. The unit is Bohr, as for every radius in
+the report. The sphere belongs to the site. All species on a sublattice share it. A metal and a vacancy on one partly filled
+site therefore have one sphere. Empty spheres ([species with `z = 0`](hamiltonian.html#empty-spheres-and-vacancies)) on
+interstitial sites usually need smaller radii than the atoms.
 
 The spheres must fill the cell:
 
@@ -151,16 +151,16 @@ The spheres must fill the cell:
 \sum_{\text{sites } i}\tfrac{4\pi}{3}S_i^3=V_\text{cell}.
 \]
 
-The reader counts every site of a sublattice. Radii whose volumes add up to the cell volume within 0.1 % are accepted.
-This is 0.03 % in the radii, so radii with three decimals in Bohr pass. The reader then scales them by one common factor so
-that they fill the cell exactly. The ratios stay as given, and the result does not depend on the number of digits. Radii
-outside the tolerance are an input error; the message gives the factor that would fill the cell. The report lists the radii
-it uses, \(S/w\) and the volume share of each sublattice.
+The sum counts every site of a sublattice. The reader accepts radii with a volume sum within 0.1 % of the cell volume.
+This tolerance is 0.03 % in the radii. Radii with three decimals in Bohr pass it. The reader then scales the accepted radii
+by one common factor. After this step they fill the cell exactly. Their ratios stay as given. The result does not depend on
+the number of digits. Radii outside the tolerance stop the run with an input error. The message gives the factor for a
+filled cell. The report lists the radii in use, \(S/w\) and the volume share of each sublattice.
 
 The same radii hold for `method = "asr"` and `method = "kspace"`. In the recursion the radial mesh of every component ends
-at the radius of its sublattice: the potential parameters, the sphere Hartree term \(2q/S\) and the core are those of its
-own sphere. The Madelung matrix depends only on the positions. The length scale of the structure constants and of the
-parameters stays \(w\). The screening constants are discussed under
+at the radius of its sublattice. The potential parameters, the sphere Hartree term \(2q/S\) and the core are therefore those
+of its own sphere. The Madelung matrix depends only on the positions. The length scale of the structure constants and of
+the parameters stays \(w\). The screening constants are discussed under
 [TB-LMTO-ASA](../hamiltonian/tb_lmto_asa.html#unequal-spheres).
 
 ```toml
@@ -178,7 +178,7 @@ Automatic radii (from the overlap or from neutral spheres) are not implemented y
 (Cartesian, `alat` units) and `species` (a `[[species]]` symbol). Use it for
 special quasirandom structures ([SQS generation](../guides/sqs.html)) as an
 ordered-supercell cross-check of the recursion. `radius` (Bohr) on every site or on none sets the spheres as on
-`[[sublattice]]`. The sites of one species share one potential (one class), so they need one radius, unless
+`[[sublattice]]`. The sites of one species share one potential (one class). They need one radius, except with
 `site_classes = true`.
 
 ```toml

@@ -100,10 +100,10 @@ module asr_asa
 contains
 
   !> Screening constants (s, p, d) of class ic in units of w^(2l+1), w = avw the average WS radius (Bohr), times alpha_scale.
-  !> Default: hard spheres of radius sigma S_ic, alpha_l = (sigma S_ic / w)^(2l+1) / (2 (2l+1)) (alpha_from_sigma), so the set
-  !> follows the sphere of the class.  std_alpha: the recursion's one standard set for every class, whatever its radius; with
-  !> second_order this is the H^(2) of route edc also for unequal spheres.  The full ASA problem (second_order = false) does not
-  !> depend on the choice, apart from the cluster truncation of S^alpha (manual, TB-LMTO-ASA, unequal spheres).
+  !> Default: hard spheres of radius sigma S_ic, alpha_l = (sigma S_ic / w)^(2l+1) / (2 (2l+1)) (alpha_from_sigma).  This set
+  !> follows the sphere of the class.  std_alpha: the recursion's one standard set for every class, whatever its radius.  With
+  !> second_order it gives the H^(2) of route edc, also for unequal spheres.  The full ASA problem (second_order = false) does
+  !> not depend on the choice, apart from the cluster truncation of S^alpha (manual, TB-LMTO-ASA, unequal spheres).
   pure function class_alpha(inp, ic, avw) result(al)
     type(asa_input_t), intent(in) :: inp
     integer, intent(in) :: ic
@@ -480,9 +480,9 @@ contains
 
   !> Free-atom (all electrons) potential interpolated onto the class sphere mesh; spin-split with zeta0;
   !> E_nu from the atomic valence eigenvalues.
-  !> Without free-atom shells (none given, or an empty list: an empty sphere, z = 0, has no electrons of its own and so no free
-  !> atom) the start is the screened nucleus -2Z/r exp(-r Z^(1/3) / 2) - 0.5 Ry, with E_nu = -0.4 Ry.  For z = 0 this is the
-  !> constant -0.5 Ry, unpolarised; the neighbours fill the sphere in the first iteration.
+  !> Without free-atom shells the start is the screened nucleus -2Z/r exp(-r Z^(1/3) / 2) - 0.5 Ry, with E_nu = -0.4 Ry.  An empty
+  !> sphere (z = 0) has an empty shell list: it has no electrons of its own and no free atom.  Its start is the constant -0.5 Ry,
+  !> without spin splitting.  The neighbours fill the sphere in the first iteration.
   subroutine atomic_start(inp, ic, m, c, xf, nsp, v, enu)
     type(asa_input_t), intent(in) :: inp
     integer, intent(in) :: ic, nsp
