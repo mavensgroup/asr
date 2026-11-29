@@ -10,7 +10,8 @@
 !>                  or lattice = "cell" (method = "kspace" only; e.g. SQS supercells, tools/sqs.py): alat, vectors = [[a1], [a2], [a3]]
 !>                  (alat units), site_classes = true|false (one potential per site instead of per species; default false)
 !>   [[species]]    symbol, z, nval, konfig = [ns, np, nd, nf] (valence principal quantum numbers), occupations = [n_s, n_d]
-!>                  (neutral-atom start), spin_sign = 1 | -1 (sign of this species' start polarisation)
+!>                  (neutral-atom start), spin_sign = 1 | -1 (sign of this species' start polarisation),
+!>                  hubbard_u, hubbard_j (eV; +U on the d shell with U_eff = U - J, asr_hubbard), hubbard_l (2 only)
 !>   [[sublattice]] name, positions = [[x, y, z], ...] (fractional coordinates of the decoration cell), species = ["A", ...],
 !>                  concentrations = [x_A, ...] (sum 1; may be omitted for one species)
 !>   [[site]]       (lattice = "cell") position = [x, y, z] (Cartesian, alat units), species = "<symbol>"
@@ -212,7 +213,8 @@ contains
     allocate (inp%species(nsp))
     do i = 1, nsp
       call get_value(arr, i, sp)
-      call check_keys(sp, ['symbol     ', 'z          ', 'nval       ', 'konfig     ', 'occupations', 'spin_sign  '], '[[species]]', msg)
+      call check_keys(sp, ['symbol     ', 'z          ', 'nval       ', 'konfig     ', 'occupations', 'spin_sign  ', &
+                           'hubbard_u  ', 'hubbard_j  ', 'hubbard_l  '], '[[species]]', msg)
       if (len(msg) > 0) return
       call get_value(sp, 'symbol', inp%species(i)%symbol, 'X')
       call get_value(sp, 'z', inp%species(i)%z, 0.0_dp)
@@ -236,6 +238,7 @@ contains
         call get_value(sp, 'occupations', ka); call set_value(ka, [inp%species(i)%occ_s, inp%species(i)%occ_d])
       end if
       if (inp%species(i)%z <= 0.0_dp .or. inp%species(i)%nval <= 0) then; msg = '[[species]] needs z and nval'; return; end if
+      call read_hubbard(sp, inp%species(i), msg); if (len(msg) > 0) return
       do j = 1, i - 1
         if (inp%species(j)%symbol == inp%species(i)%symbol) then; msg = 'duplicate [[species]] symbol '//inp%species(i)%symbol; return; end if
       end do
@@ -541,6 +544,34 @@ contains
     end if
   end subroutine read_run_input
 
+  !> +U keys of one [[species]] entry (asr_hubbard): hubbard_u and hubbard_j in eV (U >= 0, 0 <= J <= U), hubbard_l = 2 (the d
+  !> shell, the only one supported).  hubbard_j and hubbard_l need hubbard_u.  U_eff = U - J is converted to Ry here, the one
+  !> place of the conversion.  With hubbard_u given, the defaults of hubbard_j and hubbard_l are written into the table for the
+  !> resolved input.  A species without hubbard_u adds no key: it has no +U, and the resolved input of such runs is unchanged.
+  subroutine read_hubbard(sp, spec, msg)
+    use asr_hubbard, only: hubbard_ueff_ry, hubbard_l
+    type(toml_table), intent(inout) :: sp
+    type(lmto_species_t), intent(inout) :: spec
+    character(len=:), allocatable, intent(inout) :: msg
+    if (.not. sp%has_key('hubbard_u')) then
+      if (sp%has_key('hubbard_j') .or. sp%has_key('hubbard_l')) msg = '[[species]] hubbard_j / hubbard_l need hubbard_u'
+      return
+    end if
+    call get_value(sp, 'hubbard_u', spec%hub_u_ev, 0.0_dp)
+    call get_value(sp, 'hubbard_j', spec%hub_j_ev, 0.0_dp)
+    call get_value(sp, 'hubbard_l', spec%hub_l, hubbard_l)
+    if (.not. (spec%hub_u_ev >= 0.0_dp .and. spec%hub_u_ev < 1.0e3_dp)) then
+      msg = '[[species]] hubbard_u (eV) must be >= 0 (and below 1000)'; return
+    end if
+    if (.not. (spec%hub_j_ev >= 0.0_dp .and. spec%hub_j_ev <= spec%hub_u_ev)) then
+      msg = '[[species]] hubbard_j (eV) must satisfy 0 <= hubbard_j <= hubbard_u'; return
+    end if
+    if (spec%hub_l /= hubbard_l) then
+      msg = '[[species]] hubbard_l: only 2 (the d shell) is supported'; return
+    end if
+    spec%hub_ueff = hubbard_ueff_ry(spec%hub_u_ev, spec%hub_j_ev)
+  end subroutine read_hubbard
+
   !> [[sro]] entries: sublattices = ["A", "B"] (optional with one sublattice), shell = 1, pairs = [["Fe", "Ni", alpha], ...].
   !> One sublattice: symmetric off-diagonal Warren-Cowley parameters, the diagonal is derived.  Two sublattices: pair [a, b, alpha]
   !> is species a on the first, b on the second; unset pairs are 0 and both marginals must vanish (asr_sro).  Fills
@@ -781,6 +812,7 @@ contains
     allocate (inp%ci%spec(nsp))
     do i = 1, nsp
       inp%ci%spec(i)%z = inp%species(i)%z; inp%ci%spec(i)%nval = inp%species(i)%nval; inp%ci%spec(i)%spin_sign = inp%species(i)%spin_sign
+      inp%ci%spec(i)%hub_u = inp%species(i)%hub_ueff
       inp%ci%spec(i)%nvl = inp%species(i)%konfig(0:2)
       inp%ci%spec(i)%core = core_shells_for(inp%species(i)%konfig)
       inp%ci%spec(i)%atom_shells = atom_shells(inp%species(i))
@@ -1323,6 +1355,9 @@ contains
       if (allocated(res%ecomp)) then
         rep%comp(p)%ecomp = res%ecomp(:, p)
       end if
+      rep%comp(p)%hub_ueff = inp%species(res%comp_spec(p))%hub_ueff
+      rep%comp(p)%hub_v = res%comp(p)%hub_v
+      if (rep%comp(p)%hub_ueff > 0.0_dp) rep%hubbard = .true.
     end do
 
     ! SCF history and observables
