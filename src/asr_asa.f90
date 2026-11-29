@@ -463,6 +463,9 @@ contains
 
   !> Free-atom (all electrons) potential interpolated onto the class sphere mesh; spin-split with zeta0;
   !> E_nu from the atomic valence eigenvalues.
+  !> Without free-atom shells (none given, or an empty list: an empty sphere, z = 0, has no electrons of its own and so no free
+  !> atom) the start is the screened nucleus -2Z/r exp(-r Z^(1/3) / 2) - 0.5 Ry, with E_nu = -0.4 Ry.  For z = 0 this is the
+  !> constant -0.5 Ry, unpolarised; the neighbours fill the sphere in the first iteration.
   subroutine atomic_start(inp, ic, m, c, xf, nsp, v, enu)
     type(asa_input_t), intent(in) :: inp
     integer, intent(in) :: ic, nsp
@@ -473,9 +476,12 @@ contains
     type(atom_result_t) :: at
     real(dp), allocatable :: rho(:), e0(:), v0(:), eu(:), vu(:), vd(:)
     integer :: k, n, ish, s
+    logical :: no_atom
     n = m%n
     enu = -0.4_dp
-    if (.not. allocated(inp%cls(ic)%atom_shells)) then
+    no_atom = .not. allocated(inp%cls(ic)%atom_shells)
+    if (.not. no_atom) no_atom = size(inp%cls(ic)%atom_shells) == 0
+    if (no_atom) then
       do k = 2, n
         v(k, 1) = -2.0_dp * inp%cls(ic)%z / m%r(k) * exp(-m%r(k) * inp%cls(ic)%z**(1.0_dp / 3.0_dp) / 2.0_dp) - 0.5_dp
       end do

@@ -17,16 +17,42 @@ The atomic data from which the code generates all potential parameters itself
 | Key | Required | Meaning |
 |---|---|---|
 | `symbol` | yes | Label; matches `species` in `[[sublattice]]` / `[[site]]` |
-| `z` | yes | Atomic number |
-| `nval` | yes | Number of valence electrons |
-| `konfig` | no | `[ns, np, nd, nf]`: valence principal quantum numbers, e.g. `[4, 4, 3, 4]` for Fe |
-| `occupations` | no | `[n_s, n_d]` of the neutral-atom start, e.g. `[2.0, 6.0]` for Fe |
+| `z` | yes | Atomic number; `0` is an empty sphere ([below](#empty-spheres-and-vacancies)) |
+| `nval` | yes | Number of valence electrons, \(1\le\) `nval` \(\le z\); `0` with `z = 0` |
+| `konfig` | no | `[ns, np, nd, nf]`: valence principal quantum numbers, e.g. `[4, 4, 3, 4]` for Fe (the default); `[1, 2, 3, 4]` (no core) for `z = 0` |
+| `occupations` | no | `[n_s, n_d]` of the neutral-atom start, e.g. `[2.0, 6.0]` for Fe; `[0, 0]` for `z = 0` |
 | `spin_sign` | no (`1`) | `1` or `-1`: sign of the start polarisation of this species |
 | `hubbard_u` | no | \(U\) of the d shell in **eV**, \(\ge 0\). Switches on DFT+U for this species ([DFT+U](../theory/hubbard.html)) |
 | `hubbard_j` | no (`0`) | \(J\) in **eV**, \(0\le J\le U\). Needs `hubbard_u`. The code uses \(U_\text{eff}=U-J\) |
 | `hubbard_l` | no (`2`) | The shell of the correction. Only `2` (d) is supported. Needs `hubbard_u` |
 
 Concentrations are not here; they live in `[[sublattice]]`.
+
+### Empty spheres and vacancies
+
+A species with `z = 0` and `nval = 0` has no nucleus, no core and no electrons of its own. It is an **empty sphere**: an
+ASA sphere on an interstitial site, which holds the charge that spills out of the atoms. The same species is the
+**vacancy** component of a partly filled site, as one more species in its `[[sublattice]]` with a concentration. Its
+sphere still has a potential, a valence charge (from the neighbours) and its own potential parameters.
+
+* `konfig` defaults to `[1, 2, 3, 4]`: the s, p and d branches without nodes, so there is no core. A `konfig` that implies
+  core states is rejected.
+* `occupations` defaults to `[0, 0]`. Other values are rejected.
+* There is no free atom. The start potential is the constant \(-0.5\) Ry with \(E_\nu=-0.4\) Ry and no spin splitting;
+  the first iteration fills the sphere from the neighbours.
+* `hubbard_u` needs an atom (`z > 0`). The structure needs at least one atom.
+
+```toml
+[[species]]
+symbol = "E"
+z = 0
+nval = 0
+```
+
+!!! note "Screening of a vacancy"
+    In a partly filled site, the charge deviation of the vacancy component is screened by the same
+    screened-impurity term as that of any other component (`sim_beta`, [Electrostatics](../theory/scf_electrostatics.html)).
+    A screening model made for vacancies is not implemented.
 
 ### DFT+U
 

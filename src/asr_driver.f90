@@ -10,7 +10,8 @@
 !>                  or lattice = "cell" (method = "kspace" only; e.g. SQS supercells, tools/sqs.py): alat, vectors = [[a1], [a2], [a3]]
 !>                  (alat units), site_classes = true|false (one potential per site instead of per species; default false)
 !>   [[species]]    symbol, z, nval, konfig = [ns, np, nd, nf] (valence principal quantum numbers), occupations = [n_s, n_d]
-!>                  (neutral-atom start), spin_sign = 1 | -1 (sign of this species' start polarisation),
+!>                  (neutral-atom start), spin_sign = 1 | -1 (sign of this species' start polarisation); z = 0 with nval = 0 is
+!>                  an empty sphere or the vacancy of a partly filled site (konfig [1, 2, 3, 4]: no core; occupations [0, 0]),
 !>                  hubbard_u, hubbard_j (eV; +U on the d shell with U_eff = U - J, asr_hubbard), hubbard_l (2 only)
 !>   [[sublattice]] name, positions = [[x, y, z], ...] (fractional coordinates of the decoration cell), species = ["A", ...],
 !>                  concentrations = [x_A, ...] (sum 1; may be omitted for one species)
@@ -103,7 +104,7 @@ contains
     real(dp), allocatable :: pos(:, :), tpos(:, :)
     integer, allocatable :: owner(:), towner(:)
     character(len=:), allocatable :: lat, xcs, edt, cen, str
-    logical :: kspace, cell, decor, has_coa, has_pos, has_vec, is_cubic_dec
+    logical :: kspace, cell, decor, has_coa, has_pos, has_vec, is_cubic_dec, empty
     type(structure_t) :: proto_st
 
     msg = ''
@@ -217,14 +218,25 @@ contains
                            'hubbard_u  ', 'hubbard_j  ', 'hubbard_l  '], '[[species]]', msg)
       if (len(msg) > 0) return
       call get_value(sp, 'symbol', inp%species(i)%symbol, 'X')
+      if (.not. (sp%has_key('z') .and. sp%has_key('nval'))) then; msg = '[[species]] needs z and nval'; return; end if
       call get_value(sp, 'z', inp%species(i)%z, 0.0_dp)
       call get_value(sp, 'nval', inp%species(i)%nval, 0)
+      call check_species_charge(inp%species(i), msg); if (len(msg) > 0) return
+      empty = inp%species(i)%z == 0.0_dp
+      if (empty) then                                  ! empty sphere: no core, no electrons of its own
+        inp%species(i)%konfig = [1, 2, 3, 4]; inp%species(i)%occ_s = 0.0_dp; inp%species(i)%occ_d = 0.0_dp
+      end if
       call get_value(sp, 'spin_sign', x, 1.0_dp); inp%species(i)%spin_sign = sign(1.0_dp, x)
       nullify (ka)
       call get_value(sp, 'konfig', ka, requested=.false.)
       if (associated(ka)) then
         if (len(ka) /= 4) then; msg = '[[species]] konfig needs 4 integers (s,p,d,f)'; return; end if
         do j = 1, 4; call get_value(ka, j, inp%species(i)%konfig(j - 1)); end do
+        if (empty .and. size(core_shells_for(inp%species(i)%konfig)) > 0) then
+          msg = '[[species]] '//inp%species(i)%symbol//': z = 0 (empty sphere) has no core: konfig must be [1, 2, 3, 4] '// &
+                '(or omitted)'
+          return
+        end if
       else                                             ! the default, written into the table for the resolved input
         call get_value(sp, 'konfig', ka); call set_value(ka, inp%species(i)%konfig)
       end if
@@ -234,10 +246,14 @@ contains
         if (len(ka) /= 2) then; msg = '[[species]] occupations needs 2 numbers (s,d)'; return; end if
         call get_value(ka, 1, x); inp%species(i)%occ_s = x
         call get_value(ka, 2, x); inp%species(i)%occ_d = x
+        if (empty .and. (inp%species(i)%occ_s /= 0.0_dp .or. inp%species(i)%occ_d /= 0.0_dp)) then
+          msg = '[[species]] '//inp%species(i)%symbol//': z = 0 (empty sphere) has no electrons of its own: occupations '// &
+                'must be [0, 0] (or omitted)'
+          return
+        end if
       else
         call get_value(sp, 'occupations', ka); call set_value(ka, [inp%species(i)%occ_s, inp%species(i)%occ_d])
       end if
-      if (inp%species(i)%z <= 0.0_dp .or. inp%species(i)%nval <= 0) then; msg = '[[species]] needs z and nval'; return; end if
       call read_hubbard(sp, inp%species(i), msg); if (len(msg) > 0) return
       do j = 1, i - 1
         if (inp%species(j)%symbol == inp%species(i)%symbol) then; msg = 'duplicate [[species]] symbol '//inp%species(i)%symbol; return; end if
@@ -360,6 +376,13 @@ contains
         msg = 'method = "kspace" needs an ordered structure (one species per sublattice); disorder runs with method = "asr"'; return
       end if
     end if
+    ! the electrons of the cell come from the atoms: a structure of empty spheres (z = 0) only has none
+    if (cell) then
+      empty = all([(inp%species(inp%li%site_sp(i))%nval == 0, i=1, size(inp%li%site_sp))])
+    else
+      empty = all([((inp%species(inp%ci%spc(j, k))%nval == 0, j=1, inp%ci%nsc(k)), k=1, nsub)])
+    end if
+    if (empty) then; msg = 'the structure holds no atom (z > 0): empty spheres alone have no electrons'; return; end if
     if (table%has_key('sro')) then
       if (kspace .or. cell) then; msg = '[[sro]] needs method = "asr" on a structure with [[sublattice]]'; return; end if
       call read_sro(table, inp, msg); if (len(msg) > 0) return
@@ -544,10 +567,28 @@ contains
     end if
   end subroutine read_run_input
 
+  !> Nuclear charge and valence of one [[species]] entry.  An atom has z > 0 and 1 <= nval <= z.  z = 0 is an empty sphere (or the
+  !> vacancy component of a partly filled site): no nucleus, no core, no electrons of its own (nval = 0).  It still has its own
+  !> potential, valence charge (from the neighbours) and potential parameters.  Every other combination is an input error.
+  subroutine check_species_charge(spec, msg)
+    type(lmto_species_t), intent(in) :: spec
+    character(len=:), allocatable, intent(inout) :: msg
+    if (spec%z < 0.0_dp .or. spec%nval < 0) then
+      msg = '[[species]] '//spec%symbol//': z and nval must be >= 0'
+    else if (spec%z == 0.0_dp .and. spec%nval /= 0) then
+      msg = '[[species]] '//spec%symbol//': z = 0 is an empty sphere (or a vacancy) and has no electrons of its own: nval must be 0'
+    else if (spec%z > 0.0_dp .and. spec%nval == 0) then
+      msg = '[[species]] '//spec%symbol//': an atom (z > 0) needs nval >= 1; z = 0 with nval = 0 is an empty sphere'
+    else if (real(spec%nval, dp) > spec%z) then
+      msg = '[[species]] '//spec%symbol//': nval must not exceed z'
+    end if
+  end subroutine check_species_charge
+
   !> +U keys of one [[species]] entry (asr_hubbard): hubbard_u and hubbard_j in eV (U >= 0, 0 <= J <= U), hubbard_l = 2 (the d
   !> shell, the only one supported).  hubbard_j and hubbard_l need hubbard_u.  U_eff = U - J is converted to Ry here, the one
   !> place of the conversion.  With hubbard_u given, the defaults of hubbard_j and hubbard_l are written into the table for the
   !> resolved input.  A species without hubbard_u adds no key: it has no +U, and the resolved input of such runs is unchanged.
+  !> Only an atom (z > 0) takes hubbard_u: an empty sphere has no d shell of its own.
   subroutine read_hubbard(sp, spec, msg)
     use asr_hubbard, only: hubbard_ueff_ry, hubbard_l
     type(toml_table), intent(inout) :: sp
@@ -555,6 +596,10 @@ contains
     character(len=:), allocatable, intent(inout) :: msg
     if (.not. sp%has_key('hubbard_u')) then
       if (sp%has_key('hubbard_j') .or. sp%has_key('hubbard_l')) msg = '[[species]] hubbard_j / hubbard_l need hubbard_u'
+      return
+    end if
+    if (spec%z == 0.0_dp) then
+      msg = '[[species]] '//spec%symbol//': hubbard_u needs an atom (z > 0); an empty sphere (z = 0) has no d shell of its own'
       return
     end if
     call get_value(sp, 'hubbard_u', spec%hub_u_ev, 0.0_dp)
