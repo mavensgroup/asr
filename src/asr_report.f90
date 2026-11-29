@@ -10,10 +10,10 @@
 !>   - Plain JSON summary (<out>.json)
 !>   - Standardized self-describing DOS file headers
 module asr_report
-  use asr_kinds, only: dp, i8, pi
+  use asr_kinds, only: dp, i8, pi, ry_to_ev
   use asr_runstats, only: run_timer_t, n_tb, tb_name, tb_setup, tb_params, tb_chains, tb_below, tb_dos, &
                           tb_bands, tb_density, tb_mix, tb_io, n_et, et_name, et_band, et_core, et_dc, &
-                          et_hartree, et_xc, et_mad, et_sim, wall_seconds
+                          et_hartree, et_xc, et_mad, et_sim, et_hubbard, wall_seconds
   use asr_build_info, only: git_rev, git_dirty
   use, intrinsic :: iso_fortran_env, only: compiler_version, compiler_options
   use, intrinsic :: iso_c_binding, only: c_int
@@ -28,7 +28,6 @@ module asr_report
   public :: ry_to_ev, bohr_to_ang, gamma_e_const, chi_p_const, get_host, get_pid, collect_warnings, clean_flags, fmt_dt
 
   character(len=*), parameter :: program_version = 'asr 1.0.1'
-  real(dp), parameter :: ry_to_ev = 13.605693123_dp
   real(dp), parameter :: bohr_to_ang = 0.529177211_dp
   real(dp), parameter :: gamma_e_const = 0.173247_dp      !! mJ/(mol K^2) per (state/Ry, both spins)
   real(dp), parameter :: chi_p_const   = 2.37605e-6_dp    !! emu/mol per (state/Ry, both spins)
@@ -60,6 +59,8 @@ module asr_report
     real(dp) :: qch(0:2, 2) = 0.0_dp       !! channel sphere charge Q_l (both-spin electrons)
     real(dp) :: dosef(0:2, 2) = 0.0_dp     !! DOS at E_F (states/Ry, both spins)
     real(dp) :: ecomp(n_et) = 0.0_dp       !! component energy terms (Ry/atom)
+    real(dp) :: hub_ueff = 0.0_dp          !! +U on the d shell: U_eff = U - J (Ry); 0 = no +U
+    real(dp) :: hub_v(2) = 0.0_dp          !! +U: shift V_sigma of the d channel per spin (Ry)
   end type rep_component_t
 
   type :: rep_sublattice_t
@@ -240,7 +241,8 @@ module asr_report
     real(dp), allocatable :: hist_moment(:, :)   !! (iter, ncomp)
     real(dp), allocatable :: hist_qnet(:, :)     !! (iter, ncomp)
 
-    ! Energy breakdown
+    ! Energy breakdown (hubbard: some component has +U; then the et_hubbard term is reported)
+    logical :: hubbard = .false.
     real(dp) :: etot = 0.0_dp
     real(dp) :: eterm(n_et) = 0.0_dp
     real(dp), allocatable :: ecomp(:, :)        !! (n_et, ncomp)
@@ -832,9 +834,9 @@ contains
     character(len=256) :: line
     character(len=32) :: buf
     character(len=22), parameter :: tname(n_et) = [character(len=22) :: 'valence band energy', 'core eigenvalue sum', &
-      'double counting', 'sphere Hartree', 'exchange-correlation', 'Madelung', 'screened deviations']
+      'double counting', 'sphere Hartree', 'exchange-correlation', 'Madelung', 'screened deviations', '+U energy (d shell)']
     character(len=24), parameter :: tform(n_et) = [character(len=24) :: 'sum_l (q1 + E_nu Q_l)', '', '-int n (v_in + 2Z/r)', &
-      '1/2 int n V_H', 'int n eps_xc', '1/2 q V_M', '1/2 q V_F']
+      '1/2 int n V_H', 'int n eps_xc', '1/2 q V_M', '1/2 q V_F', 'U/2 sum (N - N^2/5)']
     character(len=16) :: unit
     integer :: k, p, pstart, pend, bsize
 
@@ -844,9 +846,11 @@ contains
     call wline(u, ' ' // lj('term', 46) // rj(unit, 22))
     call wline(u, ' ' // repeat('-', 67))
     do k = 1, n_et
+      if (k == et_hubbard .and. .not. r%hubbard) cycle
       write (buf, '(f22.8)') nz(r%eterm(k), 8)
       call wline(u, ' ' // tname(k) // tform(k) // buf(1:22))
     end do
+    if (r%hubbard) call wline(u, ' with +U the double counting holds -sum_sigma V_sigma N_sigma of the d shift as well')
     call wline(u, ' ' // repeat('-', 67))
     write (buf, '(f22.8)') r%etot
     call wline(u, ' ' // lj('total energy E_tot', 46) // buf(1:22))
@@ -870,6 +874,7 @@ contains
       call wline(u, line)
       call wline(u, ' ' // repeat('-', len_trim(line) - 1))
       do k = 1, n_et
+        if (k == et_hubbard .and. .not. r%hubbard) cycle
         line = ' ' // tname(k)
         do p = pstart, pend
           write (buf, '(f16.8)') nz(r%ecomp(k, p), 8); line = line(1:23 + (p - pstart) * 16) // buf(1:16)
@@ -931,6 +936,16 @@ contains
           call wline(u, line)
         end do
       end do
+      if (r%comp(p)%hub_ueff > 0.0_dp) then
+        write (line, '(a,f8.4,a,f9.6,a)') '   +U on d: U_eff ', r%comp(p)%hub_ueff * ry_to_ev, ' eV (', r%comp(p)%hub_ueff, &
+          ' Ry); E_nu and C of d include the shift'
+        call wline(u, line)
+        do s = 1, r%nspin
+          write (line, '(a,i1,a,f10.6,a,f9.5,a)') '   spin ', s, ': shift V_sigma ', r%comp(p)%hub_v(s), ' Ry   N_d ', &
+            r%comp(p)%qch(2, s) / merge(2.0_dp, 1.0_dp, r%nspin == 1), ' e per spin'
+          call wline(u, line)
+        end do
+      end if
       call wline(u, '')
 
       if (r%nspin == 2) then
@@ -1231,12 +1246,13 @@ contains
   subroutine rep_write_json(r, filename)
     type(rep_run_t), intent(in) :: r
     character(len=*), intent(in) :: filename
-    integer :: u, p, it, k
+    integer :: u, p, it, k, nkey
     character(len=32) :: et_keys(n_et)
     character(len=128), allocatable :: wl(:)
 
     et_keys = ['band           ', 'core           ', 'double_counting', 'hartree        ', &
-               'xc             ', 'madelung       ', 'screened       ']
+               'xc             ', 'madelung       ', 'screened       ', 'hubbard        ']
+    nkey = merge(n_et, n_et - 1, r%hubbard)            ! et_hubbard is the last term; written only with +U
 
     open (newunit=u, file=filename, status='replace', action='write')
     write (u, '(a)') '{'
@@ -1286,9 +1302,9 @@ contains
     write (u, '(a,es24.16,a)') '  "total_energy_ry_per_site": ', r%etot, ','
 
     write (u, '(a)') '  "energy_terms_ry_per_site": {'
-    do k = 1, n_et
+    do k = 1, nkey
       write (u, '(a,a,a,es24.16)', advance='no') '    "', trim(et_keys(k)), '": ', r%eterm(k)
-      if (k < n_et) then; write (u, '(a)') ','; else; write (u, '(a)') ''; end if
+      if (k < nkey) then; write (u, '(a)') ','; else; write (u, '(a)') ''; end if
     end do
     write (u, '(a)') '  },'
 
@@ -1307,10 +1323,16 @@ contains
         ', "p": ', sum(r%comp(p)%q(0, 1, :)), ', "d": ', sum(r%comp(p)%q(0, 2, :)), '},'
       write (u, '(a,es24.16,a,es24.16,a,es24.16,a)') '      "dos_ef_per_ry": {"s": ', sum(r%comp(p)%dosef(0, :)), &
         ', "p": ', sum(r%comp(p)%dosef(1, :)), ', "d": ', sum(r%comp(p)%dosef(2, :)), '},'
+      if (r%comp(p)%hub_ueff > 0.0_dp) then
+        write (u, '(a,es24.16,a,es24.16,a,es24.16,a,es24.16,a,es24.16,a)') '      "hubbard": {"ueff_ry": ', &
+          r%comp(p)%hub_ueff, ', "shift_ry": [', r%comp(p)%hub_v(1), ', ', r%comp(p)%hub_v(max(1, r%nspin)), &
+          '], "nd_e": [', r%comp(p)%qch(2, 1) / merge(2.0_dp, 1.0_dp, r%nspin == 1), ', ', &
+          r%comp(p)%qch(2, max(1, r%nspin)) / merge(2.0_dp, 1.0_dp, r%nspin == 1), ']},'
+      end if
       write (u, '(a)') '      "energy_terms_ry": {'
-      do k = 1, n_et
+      do k = 1, nkey
         write (u, '(a,a,a,es24.16)', advance='no') '        "', trim(et_keys(k)), '": ', r%comp(p)%ecomp(k)
-        if (k < n_et) then; write (u, '(a)') ','; else; write (u, '(a)') ''; end if
+        if (k < nkey) then; write (u, '(a)') ','; else; write (u, '(a)') ''; end if
       end do
       write (u, '(a)') '      }'
       if (p < r%ncomp) then; write (u, '(a)') '    },'; else; write (u, '(a)') '    }'; end if

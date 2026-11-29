@@ -176,7 +176,7 @@ contains
     rep%iter = 5
     rep%converged = .true.
     rep%ef = -0.0354_dp
-    rep%eterm = [-150.0_dp, -2000.0_dp, 500.0_dp, 800.0_dp, -120.0_dp, -0.05_dp, 0.01_dp]
+    rep%eterm = [-150.0_dp, -2000.0_dp, 500.0_dp, 800.0_dp, -120.0_dp, -0.05_dp, 0.01_dp, 0.0_dp]
     rep%etot = sum(rep%eterm)
     allocate (rep%ecomp(n_et, ncomp))
     do p = 1, ncomp
