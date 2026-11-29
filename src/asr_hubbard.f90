@@ -10,13 +10,14 @@
 !> V_sigma is a constant potential on the d partial wave of spin sigma inside the sphere.  E_U >= 0 for 0 <= N_sigma <= 5; it
 !> vanishes for an empty or a full channel.  V_sigma lies in [-U_eff/2, U_eff/2].  U_eff = 0 gives no shift and no energy.
 !>
-!> The exact shift.  The scalar-relativistic radial equation contains V and E only as E - V(r).  So a constant shift Delta of
-!> the potential of channel l gives phi_l(r; E, V + Delta) = phi_l(r; E - Delta, V) for every E and every r, with the same
-!> energy derivatives.  At the linearisation energy E_nu = e_nu + Delta the radial functions are those of V at e_nu.  The
-!> parameters follow: C and E_nu move by Delta, while sqrt(Delta), gamma, p and C - E_nu stay.  The representation change and
-!> o^alpha use only C - E_nu, Delta and gamma, so C^alpha moves by Delta and every other alpha parameter stays.  The potential
-!> function becomes P_l(z - Delta).  In H^(2) = E_nu + h - h o h only E_nu moves; in the full ASA problem the overlap O stays
-!> and H gains Delta times the channel part of O.  hubbard_shift applies this to the parameters of V at e_nu: no refit.
+!> The exact shift.  The scalar-relativistic radial equation contains V and E only as E - V(r).  So a constant shift delta of
+!> the potential of channel l gives phi_l(r; E, V + delta) = phi_l(r; E - delta, V) for every E and every r, with the same
+!> energy derivatives.  At the linearisation energy E_nu = e_nu + delta the radial functions are those of V at e_nu.  The
+!> parameters follow: C and E_nu move by delta, while the width sqrt(Delta), gamma, p and C - E_nu stay.  The representation
+!> change and o^alpha use only C - E_nu, Delta and gamma, so C^alpha moves by delta and every other alpha parameter stays.  The
+!> potential function becomes P_l(z - delta).  In H^(2) = E_nu + h - h o h only E_nu moves; in the full ASA problem the overlap
+!> O stays and H gains delta times the channel part of O.  hubbard_shift applies this to the parameters of V at e_nu: no
+!> refit.
 module asr_hubbard
   use asr_kinds, only: dp, ry_to_ev
   use asr_potpar, only: potpar_l_t

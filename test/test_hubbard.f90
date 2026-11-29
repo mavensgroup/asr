@@ -3,14 +3,14 @@
 !>      (5, 5) shifts both spins by -U_eff/2; an empty one by +U_eff/2; a half-filled high-spin shell (5, 0) by -U_eff/2 and
 !>      +U_eff/2, so the exchange splitting grows by U_eff; in general V_up - V_down = -U_eff (N_up - N_down) / 5.  E_U >= 0 on
 !>      [0, 5] and zero at both ends.  The eV to Ry conversion of the input.
-!>  (S) The exact shift: the radial solver on V + Delta at e_nu + Delta gives the parameters of V at e_nu with E_nu and C moved
-!>      by Delta (hubbard_shift) and the same radial functions, for l = 0, 1, 2, scalar-relativistic and non-relativistic.  The
-!>      alpha representation: C^alpha moves by Delta, C^alpha - E_nu, sqrt(Delta^alpha), o^alpha and p^alpha stay.  The
-!>      potential function: P^alpha(z) of the two parameters and the exact P^alpha(z) of the radial equation (asr_pfun) of V +
-!>      Delta equal those of V at z - Delta.
-!>  (K) k-space ASA (bands_moments), bcc Fe, full ASA and second_order: a shift of every channel moves every eigenvalue by Delta
-!>      (E_F + Delta, band energy + N Delta, moments unchanged); the band energy obeys dE_band / dDelta_sigma = N_sigma, the d
-!>      sphere charge of the route (Hellmann-Feynman of H + Delta O_d at fixed N); and the +U part of the total energy,
+!>  (S) The exact shift delta: the radial solver on V + delta at e_nu + delta gives the parameters of V at e_nu with E_nu and C
+!>      moved by delta (hubbard_shift) and the same radial functions, for l = 0, 1, 2, scalar-relativistic and non-relativistic.
+!>      The alpha representation: C^alpha moves by delta; C^alpha - E_nu, the width sqrt(Delta^alpha), o^alpha and p^alpha stay.
+!>      The potential function: P^alpha(z) of the two parameters and the exact P^alpha(z) of the radial equation (asr_pfun) of
+!>      V + delta equal those of V at z - delta.
+!>  (K) k-space ASA (bands_moments), bcc Fe, full ASA and second_order: a shift of every channel moves every eigenvalue by delta
+!>      (E_F + delta, band energy + N delta, moments unchanged); the band energy obeys dE_band / ddelta_sigma = N_sigma, the d
+!>      sphere charge of the route (Hellmann-Feynman of H + delta O_d at fixed N); and the +U part of the total energy,
 !>      E_band - V_in N + E_U[N], is stationary in V_in at the fixed point V_in = V[N].
 !>  (C) asa_scf with +U: the final parameters of l = 0, 1 are those of V at E_nu, the d channel those of V at E_nu - V_sigma
 !>      shifted; the energy terms sum to E_tot; the shift lies in [-U_eff/2, U_eff/2].
@@ -89,8 +89,8 @@ contains
     if (nsp == 1) enu(:, 2) = enu(:, 1)
   end subroutine mn_potential
 
-  !> The solver on V + Delta differs from the shifted parameters of V by its own discretisation error: it interpolates r V at the
-  !> midpoints of its RK4 steps, and r Delta is not a cubic in the mesh index.  So the difference must fall with the fourth power
+  !> The solver on V + delta differs from the shifted parameters of V by its own discretisation error: it interpolates r V at the
+  !> midpoints of its RK4 steps, and r delta is not a cubic in the mesh index.  So the difference must fall with the fourth power
   !> of the mesh step (a / 2: a factor 16); the shift itself is exact.
   subroutine exact_shift()
     type(radmesh_t) :: m
@@ -122,7 +122,7 @@ contains
           dy(im) = max(dy(im), maxval(abs(y1 - y0)) / maxval(abs(y0)))
           q0%enu(l) = p0%enu; q0%c(l) = p0%c; q0%sqrdel(l) = p0%sqrdel; q0%p(l) = p0%p; q0%gamma(l) = p0%gamma
           q1%enu(l) = p0%enu - delta; q1%c(l) = p0%c - delta; q1%sqrdel(l) = p0%sqrdel; q1%p(l) = p0%p; q1%gamma(l) = p0%gamma
-          ! exact potential function at a complex energy: P(z; V + Delta) = P(z - Delta; V)
+          ! exact potential function at a complex energy: P(z; V + delta) = P(z - delta; V)
           z = cmplx(enu(l, 1) + 0.05_dp, 0.03_dp, dp)
           call pfun_exact(m, vs, l, z, 25.0_dp, c, w, alpha(l), pf1, mu1, la1)
           call pfun_exact(m, v(:, 1), l, z - delta, 25.0_dp, c, w, alpha(l), pf0, mu0, la0)
@@ -132,23 +132,23 @@ contains
       print '(a,a,a,6es10.2)', '    exact shift (', trim(tag), '): parameters, radial functions, exact P(z) at a = 0.012, 0.006: ', &
         dpar, dy, errp
       call check(dpar(1) < 1.0e-8_dp .and. dpar(2) < dpar(1) / 10.0_dp, '(S) '//trim(tag)// &
-                 ': parameters of V + Delta at e_nu + Delta = shifted parameters of V (l = 0, 1, 2; difference O(a^4))')
+                 ': parameters of V + delta at e_nu + delta = shifted parameters of V (l = 0, 1, 2; difference O(a^4))')
       call check(dy(1) < 1.0e-8_dp .and. dy(2) < dy(1) / 10.0_dp, '(S) '//trim(tag)// &
                  ': the same radial functions phi, phidot, phiddot (difference O(a^4))')
       call check(errp(1) < 1.0e-8_dp .and. errp(2) < errp(1) / 10.0_dp, '(S) '//trim(tag)// &
-                 ': exact P^alpha, dP/dz and lambda of V + Delta at z = those of V at z - Delta (difference O(a^4))')
+                 ': exact P^alpha, dP/dz and lambda of V + delta at z = those of V at z - delta (difference O(a^4))')
       ! alpha representation and the two-parameter potential function (coarse mesh)
       q0%alpha_rep = q0%gamma; q1%alpha_rep = q1%gamma
       a0 = to_alpha(q0, alpha); a1 = to_alpha(q1, alpha)
       erra = max(maxval(abs((a0%c - a0%enu) - (a1%c - a1%enu))), maxval(abs(a0%c - a1%c - delta)), &
                  maxval(abs(a0%sqrdel - a1%sqrdel)), maxval(abs(a0%p - a1%p)), maxval(abs(o_alpha(a0, alpha) - o_alpha(a1, alpha))))
-      call check(erra < 1.0e-13_dp, '(S) '//trim(tag)//': C^alpha moves by Delta; C^alpha - E_nu, sqrt(Delta^alpha), p^alpha, o^alpha stay')
+      call check(erra < 1.0e-13_dp, '(S) '//trim(tag)//': C^alpha moves by delta; C^alpha - E_nu, sqrt(Delta^alpha), p^alpha, o^alpha stay')
       ep2 = 0.0_dp
       do l = 0, 2
         z = cmplx(-0.3_dp, 0.02_dp, dp)
         ep2 = max(ep2, abs(ptwo(a0, l, z) - ptwo(a1, l, z - delta)))
       end do
-      call check(ep2 < 1.0e-12_dp, '(S) '//trim(tag)//': two-parameter P^alpha(z) of the shift = P^alpha(z - Delta)')
+      call check(ep2 < 1.0e-12_dp, '(S) '//trim(tag)//': two-parameter P^alpha(z) of the shift = P^alpha(z - delta)')
     end do
   end subroutine exact_shift
 
@@ -242,16 +242,16 @@ contains
       call bands_d(cell, cls, qa, alpha_sp, nelec, h2, [0.0_dp, 0.0_dp], ef1, eb1, nd1, q1)
       call check(abs(ef1 - ef0 - delta) < 1.0e-10_dp .and. abs(eb1 - eb0 - nelec * delta) < 1.0e-9_dp .and. &
                  maxval(abs(q1(0, :, :, :) - q0(0, :, :, :))) < 1.0e-9_dp, &
-                 '(K) '//trim(tag)//': a shift of every channel moves E_F by Delta, the band energy by N Delta')
-      ! Hellmann-Feynman at fixed N: dE_band / dDelta_sigma = N_sigma (d sphere charge of the route)
+                 '(K) '//trim(tag)//': a shift of every channel moves E_F by delta, the band energy by N delta')
+      ! Hellmann-Feynman at fixed N: dE_band / ddelta_sigma = N_sigma (d sphere charge of the route)
       do s = 1, 2
         dshift = 0.0_dp; dshift(s) = h
         call bands_d(cell, cls, pps, alpha_sp, nelec, h2, dshift, efp, ebp, ndp, q1)
         call bands_d(cell, cls, pps, alpha_sp, nelec, h2, -dshift, efm, ebm, ndm, q1)
         fd(s) = (ebp - ebm) / (2.0_dp * h)
       end do
-      print '(a,a,a,2f12.7,a,2f12.7)', '    ', tag, ': dE_band/dDelta per spin', fd, '   N_d per spin', nd0
-      call check(maxval(abs(fd - nd0)) < 2.0e-5_dp, '(K) '//trim(tag)//': dE_band/dDelta_sigma = N_sigma (Hellmann-Feynman)')
+      print '(a,a,a,2f12.7,a,2f12.7)', '    ', tag, ': dE_band/ddelta per spin', fd, '   N_d per spin', nd0
+      call check(maxval(abs(fd - nd0)) < 2.0e-5_dp, '(K) '//trim(tag)//': dE_band/ddelta_sigma = N_sigma (Hellmann-Feynman)')
       ! the fixed point V_in = V[N] at this potential (U_eff = 3 eV), then E_band - V_in N + E_U[N] is stationary in V_in
       ueff = hubbard_ueff_ry(3.0_dp, 0.0_dp)
       dshift = 0.0_dp

@@ -12,6 +12,9 @@
 !>  (3) hubbard_u = 0 given is the run without +U, bit for bit.
 !>  (4) The spectral function sees the shift: at Gamma the d states of H^(2)(k) (ordered_bands) do not mix with s and p in bcc,
 !>      so with the same potential the five d eigenvalues move by exactly V_sigma and the s, p eigenvalues stay.
+!>  (5) The total energy is stationary in the input shift at the fixed point of (1): one iteration (mixing 0, the operator of
+!>      (1)) from the restart file with the shift moved by +-2 mRy on both spins.  The first difference of E must be far below
+!>      that of the band energy (which is about N_up + N_down).  In the recursion this holds to the error of the chains.
 program test_hubbard_scf
   use asr_kinds, only: dp
   use asr_driver, only: run_input_t, read_run_input, class_species
@@ -57,6 +60,8 @@ program test_hubbard_scf
   call run(struct//spfe//hub//fixed()//asr3//spectral(), rs1)
   call run(struct//spfe//fixed()//asr3//spectral(), rs0)
   call gamma_check()
+  ! (5) stationarity of E in the input shift
+  call stationarity()
   call report()
 
 contains
@@ -191,4 +196,50 @@ contains
       call check(nsame == 4 .and. nshift == 5, '(4) Gamma: s, p eigenvalues stay, the five d eigenvalues move by V_sigma')
     end do
   end subroutine gamma_check
+  !> (5) E at the fixed point of (1) (the same operator: asr3) with the input shift moved by +-delta on both spins
+  subroutine stationarity()
+    real(dp), parameter :: dl = 2.0e-3_dp
+    type(class_scf_result_t) :: rp, rm
+    real(dp) :: de, deb
+    call shifted_file(fpot, 'build/test_hubbard_scf_pot_p.dat', dl)
+    call shifted_file(fpot, 'build/test_hubbard_scf_pot_m.dat', -dl)
+    call run(struct//spfe//hub//fixed_from('build/test_hubbard_scf_pot_p.dat')//asr3, rp)
+    call run(struct//spfe//hub//fixed_from('build/test_hubbard_scf_pot_m.dat')//asr3, rm)
+    de = (rp%etot - rm%etot) / (2.0_dp * dl)
+    deb = (rp%eterm(et_band) - rm%eterm(et_band)) / (2.0_dp * dl)
+    print '(a,es10.2,a,f10.5,a,f10.5)', '  (5) dE/dV_in at the fixed point (both spins)', de, ';  dE_band/dV_in', deb, &
+      ';  N_up + N_down', sum(ra%qch(1, 1:2, 2))
+    call check(abs(de) < 0.01_dp * abs(deb), '(5) recursion: E is stationary in the input shift (first order < 1 % of the band term)')
+  end subroutine stationarity
+
+  function fixed_from(f) result(t)
+    character(len=*), intent(in) :: f
+    character(len=:), allocatable :: t
+    t = '[scf]'//nl//'spin = 2'//nl//'xc = "vbh"'//nl//'mixing = 0.0'//nl//'max_iterations = 1'//nl//'tolerance = 1.0e3'//nl// &
+        'start_potential = "'//f//'"'//nl
+  end function fixed_from
+
+  !> a copy of the restart file fin with the +U shift moved by dl
+  subroutine shifted_file(fin, fout, dl)
+    character(len=*), intent(in) :: fin, fout
+    real(dp), intent(in) :: dl
+    character(len=512) :: line
+    integer :: u, v, ios
+    real(dp) :: x(2)
+    logical :: next
+    open (newunit=u, file=fin, status='old', action='read')
+    open (newunit=v, file=fout, status='replace', action='write')
+    next = .false.
+    do
+      read (u, '(a)', iostat=ios) line
+      if (ios /= 0) exit
+      if (next) then
+        read (line, *) x; write (v, '(2es25.16)') x + dl; next = .false.
+      else
+        write (v, '(a)') trim(line)
+        next = index(line, '# hubbard:') == 1
+      end if
+    end do
+    close (u); close (v)
+  end subroutine shifted_file
 end program test_hubbard_scf
