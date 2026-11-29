@@ -9,6 +9,9 @@
 !>                  (translations of the decoration cell applied to every position; default "P")
 !>                  or lattice = "cell" (method = "kspace" only; e.g. SQS supercells, tools/sqs.py): alat, vectors = [[a1], [a2], [a3]]
 !>                  (alat units), site_classes = true|false (one potential per site instead of per species; default false)
+!>                  or a named prototype (asr_prototypes: b2, hex, hcp, nias; c_over_a or c for the hexagonal ones).  Without
+!>                  positions the sublattices take the prototype's labels, or one site each; with the prototype's optional sites
+!>                  (nias: the interstitial 2d sites as a third sublattice) when their number asks for them
 !>   [[species]]    symbol, z, nval, konfig = [ns, np, nd, nf] (valence principal quantum numbers), occupations = [n_s, n_d]
 !>                  (neutral-atom start), spin_sign = 1 | -1 (sign of this species' start polarisation); z = 0 with nval = 0 is
 !>                  an empty sphere or the vacancy of a partly filled site (konfig [1, 2, 3, 4]: no core; occupations [0, 0]),
@@ -110,7 +113,8 @@ contains
     logical, allocatable :: hrad(:)
     character(len=:), allocatable :: lat, xcs, edt, cen, str
     logical :: kspace, cell, decor, has_coa, has_pos, has_vec, is_cubic_dec, empty
-    type(structure_t) :: proto_st
+    type(structure_t) :: proto_st, proto_full
+    logical, allocatable :: popt(:)
 
     msg = ''
     call toml_load(table, filename, error=perr)
@@ -204,6 +208,13 @@ contains
           call prototype_structure(lat, proto_st, msg, c_over_a=coa)
         else
           call prototype_structure(lat, proto_st, msg)
+        end if
+        if (len(msg) > 0) then; msg = '[structure] '//msg; return; end if
+        ! the prototype with its optional sites (NiAs: the interstitial 2d sites), used when the sublattices ask for them
+        if (has_coa) then
+          call prototype_structure(lat, proto_full, msg, c_over_a=coa, optional_sites=popt)
+        else
+          call prototype_structure(lat, proto_full, msg, optional_sites=popt)
         end if
         if (len(msg) > 0) then; msg = '[structure] '//msg; return; end if
       else if (is_cubic_dec .and. has_coa) then
@@ -387,18 +398,27 @@ contains
         if (len(msg) > 0) then; msg = '[[sublattice]]: '//msg; return; end if
       else
         if (size(pos, 2) == 0) then
+          ! the default sites by prototype label or one per sublattice; else the same with the optional sites
           if (nsub == proto_st%nlabel) then
             inp%ci%st = proto_st
           else if (nsub == proto_st%nb) then
             call structure_init(inp%ci%st, proto_st%avec, proto_st%frac, [(i, i=1, nsub)], msg)
             if (len(msg) > 0) return
+          else if (any(popt) .and. nsub == proto_full%nlabel) then
+            inp%ci%st = proto_full
+          else if (any(popt) .and. nsub == proto_full%nb) then
+            call structure_init(inp%ci%st, proto_full%avec, proto_full%frac, [(i, i=1, nsub)], msg)
+            if (len(msg) > 0) return
           else
             msg = '[[sublattice]]: prototype '//trim(lat)//' has '//trim(itoa_d(proto_st%nlabel))//' sublattice(s) ('// &
-                  trim(itoa_d(proto_st%nb))//' basis sites); give positions explicitly to define another split'
+                  trim(itoa_d(proto_st%nb))//' basis sites)'
+            if (any(popt)) msg = msg//', or '//trim(itoa_d(proto_full%nlabel))//' with its optional sites ('// &
+                                 trim(itoa_d(proto_full%nb))//' basis sites)'
+            msg = msg//'; give positions explicitly to define another split'
             return
           end if
         else
-          call match_prototype_positions(proto_st, pos, owner, nsub, inp%ci%st, msg)
+          call match_prototype_positions(proto_full, popt, pos, owner, nsub, inp%ci%st, msg)
           if (len(msg) > 0) then; msg = '[[sublattice]]: '//msg; return; end if
         end if
       end if
@@ -846,15 +866,19 @@ contains
     if (li%lattice == 'b2') li%species = [li%species(li%site_sp(1)), li%species(li%site_sp(2))]
   end subroutine kspace_structure_cell
 
-  !> Match explicit fractional positions pos(3, n) with sublattice labels owner(1:n) against a prototype structure p.
-  subroutine match_prototype_positions(p, pos, owner, nsub, s, msg)
+  !> Match explicit fractional positions pos(3, n) with sublattice labels owner(1:n) against a prototype structure p whose sites
+  !> opt(b) are optional.  Every other site must belong to one sublattice; an optional site that no position names is left out.
+  !> Without optional sites in pos the structure is the default one, sites in the prototype's order.
+  subroutine match_prototype_positions(p, opt, pos, owner, nsub, s, msg)
     use asr_crystal, only: same_frac
     type(structure_t), intent(in) :: p
+    logical, intent(in) :: opt(:)
     real(dp), intent(in) :: pos(:, :)
     integer, intent(in) :: owner(:), nsub
     type(structure_t), intent(out) :: s
     character(len=:), allocatable, intent(out) :: msg
     integer :: lab(p%nb), i, b
+    integer, allocatable :: keep(:)
     logical :: hit
     msg = ''; lab = 0
     do i = 1, size(pos, 2)
@@ -867,11 +891,12 @@ contains
       end do
       if (.not. hit) then; msg = 'a sublattice position is not a basis site of the prototype'; return; end if
     end do
-    if (any(lab == 0)) then; msg = 'a site of the prototype belongs to no sublattice'; return; end if
+    if (any(lab == 0 .and. .not. opt)) then; msg = 'a site of the prototype belongs to no sublattice'; return; end if
     do i = 1, nsub
       if (.not. any(lab == i)) then; msg = 'a sublattice has no site'; return; end if
     end do
-    call structure_init(s, p%avec, p%frac, lab, msg)
+    keep = pack([(b, b=1, p%nb)], lab > 0)
+    call structure_init(s, p%avec, p%frac(:, keep), lab(keep), msg)
   end subroutine match_prototype_positions
 
   function itoa_d(i) result(t)

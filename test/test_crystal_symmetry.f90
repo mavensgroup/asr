@@ -20,13 +20,17 @@ program test_crystal_symmetry
   call case_('hex', 1.6_dp, 24, [24], [8], 6, 8, hex_grp, [0])
   call case_('hcp', 0.0_dp, 24, [12, 12], [4, 4], 6, 4, hex_grp, [0])
   call case_('nias', 1.617_dp, 24, [12, 12, 12, 12], [4, 4, 4, 4], 6, 4, hex_grp, [0])
+  ! NiAs with its optional interstitial sites 2d (-6m2, order 12): still P6_3/mmc
+  call case_('nias', 1.617_dp, 24, [12, 12, 12, 12, 12, 12], [4, 4, 4, 4, 4, 4], 6, 4, hex_grp, [0], extra=.true.)
   call report()
 contains
 
-  subroutine case_(name, ca, nsg, nsite, nmono, ngrp_ref, nred_ref, grp_ref, rep_ref)
+  subroutine case_(name, ca, nsg, nsite, nmono, ngrp_ref, nred_ref, grp_ref, rep_ref, extra)
     character(len=*), intent(in) :: name
     real(dp), intent(in) :: ca
     integer, intent(in) :: nsg, nsite(:), nmono(:), ngrp_ref, nred_ref, grp_ref(9), rep_ref(:)
+    logical, intent(in), optional :: extra       !! with the prototype's optional sites
+    logical, allocatable :: opt(:)
     type(structure_t) :: s
     type(symop_t), allocatable :: ops(:)
     character(len=:), allocatable :: msg
@@ -35,12 +39,15 @@ contains
     logical, allocatable :: mono(:)
     integer :: b, k, grp(9), ngrp, rep(9), weight(9)
     real(dp) :: err_act, err_orth, r(3)
-    if (ca > 0.0_dp) then
+    if (present(extra)) then
+      call prototype_structure(name, s, msg, c_over_a=ca, optional_sites=opt)
+      call check(len(msg) == 0 .and. size(opt) == size(nsite) .and. any(opt), name//' with optional sites: prototype builds')
+    else if (ca > 0.0_dp) then
       call prototype_structure(name, s, msg, c_over_a=ca)
     else
       call prototype_structure(name, s, msg)
     end if
-    call check(len(msg) == 0, name//': prototype builds')
+    call check(len(msg) == 0 .and. s%nb == size(nsite), name//': prototype builds')
     call space_group(s, ops)
     call check(size(ops) == nsg, name//': space-group operations')
     if (size(ops) /= nsg) print '(2x,a,i0,a,i0)', 'found ', size(ops), ' expected ', nsg

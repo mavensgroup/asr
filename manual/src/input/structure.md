@@ -75,11 +75,44 @@ The prototypes use the cell \(\mathbf a_1=(1,0,0)\), \(\mathbf a_2=(-\tfrac12,\t
 |---|---|---|
 | `hex` | \((0,0,0)\) | one |
 | `hcp` | \((0,0,0)\), \((\tfrac13,\tfrac23,\tfrac12)\) | one sublattice holds both sites; or two, one site each |
-| `nias` | cation 2a: \((0,0,0)\), \((0,0,\tfrac12)\); anion 2c: \((\tfrac13,\tfrac23,\tfrac14)\), \((\tfrac23,\tfrac13,\tfrac34)\) | first `[[sublattice]]` = cation, second = anion; or four, one site each |
+| `nias` | cation 2a: \((0,0,0)\), \((0,0,\tfrac12)\); anion 2c: \((\tfrac13,\tfrac23,\tfrac14)\), \((\tfrac23,\tfrac13,\tfrac34)\); optional interstitial 2d: \((\tfrac13,\tfrac23,\tfrac34)\), \((\tfrac23,\tfrac13,\tfrac14)\) | first `[[sublattice]]` = cation, second = anion; or four, one site each. With the 2d sites: a third `[[sublattice]]` = 2d; or six, one site each |
 
-Without `positions` the sublattices take the prototype's sites in this order. With `positions` (given on every sublattice) each
-position must be a site of the prototype, and every site must belong to one sublattice; this splits the sites in any other way.
-A structure outside the list takes `lattice = "cell"` with `vectors` and `[[sublattice]]` positions.
+Without `positions` the sublattices take the prototype's sites in this order. The optional sites are used when the number
+of sublattices asks for them; without them the structure is the one of before. With `positions` (given on every sublattice)
+each position must be a site of the prototype, and every site must belong to one sublattice, except an optional site that no
+position names, which is left out; this splits the sites in any other way. A structure outside the list takes
+`lattice = "cell"` with `vectors` and `[[sublattice]]` positions.
+
+The 2d sites are the interstitial sites of the NiAs structure: each has three anions in its plane and six cations above and
+below. They hold empty spheres, or the extra cations of a partly filled interstitial site (a species and a vacancy on one
+sublattice). An ordered NiAs-type compound with empty spheres on 2d:
+
+```toml
+[structure]
+lattice = "nias"
+alat = 4.148            # Angstrom
+c = 6.711               # Angstrom
+
+[[species]]
+symbol = "E"
+z = 0
+nval = 0
+
+[[sublattice]]
+name = "cation"
+species = ["M"]         # a [[species]] symbol
+radius = 3.294          # Bohr (S/w = 1.10)
+
+[[sublattice]]
+name = "anion"
+species = ["X"]
+radius = 3.144          # Bohr (S/w = 1.05)
+
+[[sublattice]]
+name = "2d"
+species = ["E"]
+radius = 2.395          # Bohr (S/w = 0.80); the three radii fill the cell
+```
 
 ```toml
 [structure]

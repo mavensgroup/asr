@@ -9,6 +9,9 @@
 !>  (E) the sphere volumes must fill the cell to 0.1 %; accepted radii are scaled to fill it exactly, the others are rejected.
 !>  (C) screening constants with unequal spheres: k space with std_alpha has the recursion's one standard set on every class,
 !>      whatever its radius (the recursion = k space cross-check); the default hard-core set follows the sphere, (S/w)^(2l+1).
+!>  (P) the NiAs prototype with and without its optional interstitial sites 2d: sites, positions and neighbours, the default
+!>      unchanged; inputs with empty spheres on 2d (by label, by positions, k space); a sublattice with zero charge leaves the
+!>      Madelung potentials of the others unchanged (exact: the Ewald pairs do not depend on other sites).
 program test_empty_spheres
   use asr_kinds, only: dp, pi
   use asr_driver, only: run_input_t, read_run_input, class_species
@@ -18,7 +21,9 @@ program test_empty_spheres
   use asr_radial, only: radmesh_t, make_radmesh, c_ry, c_nonrel
   use asr_potpar, only: potpar_l_t, potpar_at_enu, band_window, clamp_enu
   use asr_xc, only: xc_lda_t, xc_init, xc_finalize
-  use asr_crystal, only: fill_spheres, cell_volume, sphere_fill_tol
+  use asr_crystal, only: structure_t, fill_spheres, cell_volume, sphere_fill_tol
+  use asr_prototypes, only: prototype_structure
+  use asr_sublattice, only: structure_madelung
   use asr_testing
   implicit none
   character(len=*), parameter :: f = 'build/test_empty_spheres_tmp.toml'
@@ -42,6 +47,8 @@ program test_empty_spheres
   call site_radius_input()
   call potpar_scaling()
   call screening_sets()
+  call nias_interstitial()
+  call nias_inputs()
   call report()
 
 contains
@@ -335,6 +342,125 @@ contains
     end do
     call check(err < 1.0e-14_dp, '(C) default: hard spheres sigma S, alpha_l scales with (S/w)^(2l+1)')
   end subroutine screening_sets
+
+  !> (P) the NiAs prototype with its optional interstitial sites
+  subroutine nias_interstitial()
+    real(dp), parameter :: ca = 1.618_dp, alat = 7.84_dp
+    type(structure_t) :: s4, s6, sh
+    logical, allocatable :: opt(:)
+    real(dp), allocatable :: phi4(:, :), phi6(:, :)
+    character(len=:), allocatable :: msg
+    real(dp) :: d, dan, dcat, v(3), q(3)
+    integer :: b, i1, i2, i3, nan, ncat
+    call prototype_structure('nias', s4, msg, c_over_a=ca)
+    call check(len(msg) == 0 .and. s4%nb == 4 .and. s4%nlabel == 2 .and. all(s4%label == [1, 1, 2, 2]), &
+               '(P) nias default: 2a cations and 2c anions (unchanged)')
+    call prototype_structure('nias', s6, msg, c_over_a=ca, optional_sites=opt)
+    call check(len(msg) == 0 .and. s6%nb == 6 .and. s6%nlabel == 3 .and. all(s6%label == [1, 1, 2, 2, 3, 3]), &
+               '(P) nias with optional sites: 2d interstitials as the third sublattice')
+    if (s6%nb /= 6) return
+    call check(all(opt .eqv. [.false., .false., .false., .false., .true., .true.]), '(P) only the 2d sites are optional')
+    call check(all(s6%frac(:, 1:4) == s4%frac) .and. all(s6%avec == s4%avec), '(P) the default sites come first, unchanged')
+    call check(maxval(abs(s6%frac(:, 5) - [1.0_dp / 3.0_dp, 2.0_dp / 3.0_dp, 0.75_dp])) < 1.0e-15_dp .and. &
+               maxval(abs(s6%frac(:, 6) - [2.0_dp / 3.0_dp, 1.0_dp / 3.0_dp, 0.25_dp])) < 1.0e-15_dp, &
+               '(P) 2d positions (1/3, 2/3, 3/4), (2/3, 1/3, 1/4)')
+    ! neighbours of the 2d site: 3 anions in its plane at a / sqrt(3), 6 cations at sqrt(a^2 / 3 + c^2 / 16)
+    dan = huge(1.0_dp); dcat = huge(1.0_dp)
+    do b = 1, 4
+      do i1 = -2, 2; do i2 = -2, 2; do i3 = -2, 2
+        v = matmul(s6%avec, s6%frac(:, b) + [i1, i2, i3]) - s6%tau(:, 5); d = norm2(v)
+        if (s6%label(b) == 2) dan = min(dan, d)
+        if (s6%label(b) == 1) dcat = min(dcat, d)
+      end do; end do; end do
+    end do
+    nan = 0; ncat = 0
+    do b = 1, 4
+      do i1 = -2, 2; do i2 = -2, 2; do i3 = -2, 2
+        v = matmul(s6%avec, s6%frac(:, b) + [i1, i2, i3]) - s6%tau(:, 5); d = norm2(v)
+        if (s6%label(b) == 2 .and. abs(d - dan) < 1.0e-9_dp) nan = nan + 1
+        if (s6%label(b) == 1 .and. abs(d - dcat) < 1.0e-9_dp) ncat = ncat + 1
+      end do; end do; end do
+    end do
+    call check(abs(dan - 1.0_dp / sqrt(3.0_dp)) < 1.0e-12_dp .and. nan == 3, '(P) 2d site: 3 anions at a / sqrt(3)')
+    call check(abs(dcat - sqrt(1.0_dp / 3.0_dp + ca**2 / 16.0_dp)) < 1.0e-12_dp .and. ncat == 6, &
+               '(P) 2d site: 6 cations at sqrt(a^2 / 3 + c^2 / 16)')
+    call prototype_structure('hcp', sh, msg, optional_sites=opt)
+    call check(len(msg) == 0 .and. sh%nb == 2 .and. size(opt) == 2 .and. .not. any(opt), '(P) hcp has no optional sites')
+    ! an empty sublattice with zero charge: the Madelung potentials of the others do not change
+    call structure_madelung(s4, alat, phi4)
+    call structure_madelung(s6, alat, phi6)
+    call check(all(phi6(1:2, 1:2) == phi4), '(P) Madelung matrix of the atom sublattices unchanged by the 2d sites (exact)')
+    q = [0.3_dp, -0.3_dp, 0.0_dp]
+    call check(all(matmul(phi6(1:2, :), q) == matmul(phi4, q(1:2))), '(P) zero charge on 2d: the Madelung shifts are unchanged')
+  end subroutine nias_interstitial
+
+  !> (P) inputs with empty spheres on the NiAs 2d sites
+  subroutine nias_inputs()
+    type(run_input_t) :: inp
+    character(len=:), allocatable :: msg, head, cat, an
+    character(len=*), parameter :: co = '[[species]]'//nl//'symbol = "Co"'//nl//'z = 27'//nl//'nval = 9'//nl// &
+                                        'occupations = [2.0, 7.0]'//nl
+    character(len=*), parameter :: al = '[[species]]'//nl//'symbol = "Al"'//nl//'z = 13'//nl//'nval = 3'//nl// &
+                                        'konfig = [3, 3, 3, 4]'//nl
+    real(dp) :: ab, vol, lam, r(3)
+    ab = 4.14_dp * bohr_per_angstrom
+    vol = sqrt(3.0_dp) / 2.0_dp * ab**3 * 1.62_dp
+    lam = (vol / (2.0_dp * 4.0_dp * pi / 3.0_dp * (1.0_dp + 1.1_dp**3 + 0.8_dp**3)))**(1.0_dp / 3.0_dp)
+    r = lam * [1.0_dp, 1.1_dp, 0.8_dp]
+    head = '[structure]'//nl//'lattice = "nias"'//nl//'alat = 4.14'//nl//'c_over_a = 1.62'//nl//co//al//es
+    cat = '[[sublattice]]'//nl//'name = "cat"'//nl//'species = ["Co"]'//nl
+    an = '[[sublattice]]'//nl//'name = "an"'//nl//'species = ["Al"]'//nl
+    ! by label: the third sublattice takes the 2d sites
+    call put(head//cat//'radius = '//rtoa(r(1))//nl//an//'radius = '//rtoa(r(2))//nl// &
+             '[[sublattice]]'//nl//'name = "E"'//nl//'species = ["E"]'//nl//'radius = '//rtoa(r(3))//nl)
+    call read_run_input(f, inp, msg)
+    call check(len(msg) == 0, '(P) ordered NiAs type with empty spheres on 2d accepted (default sim_beta)')
+    if (len(msg) > 0) print '(4x,a)', msg
+    if (len(msg) == 0) then
+      call check(inp%ci%st%nb == 6 .and. inp%ci%st%nlabel == 3 .and. all(inp%ci%st%label == [1, 1, 2, 2, 3, 3]), &
+                 '(P) three sublattices without positions: the 2d sites are the third')
+      call check(allocated(inp%ci%srad), '(P) radii set')
+      if (allocated(inp%ci%srad)) call check(maxval(abs(inp%ci%srad - r)) < 1.0e-7_dp, '(P) radii of cation, anion, 2d')
+    end if
+    call put('[calculation]'//nl//'method = "kspace"'//nl//head//cat//'radius = '//rtoa(r(1))//nl//an//'radius = '// &
+             rtoa(r(2))//nl//'[[sublattice]]'//nl//'name = "E"'//nl//'species = ["E"]'//nl//'radius = '//rtoa(r(3))//nl// &
+             '[kspace]'//nl//'second_order = true'//nl//'std_alpha = true'//nl)
+    call read_run_input(f, inp, msg)
+    call check(len(msg) == 0, '(P) the same with method = kspace, second_order, std_alpha accepted')
+    if (len(msg) > 0) print '(4x,a)', msg
+    if (len(msg) == 0) then
+      call check(size(inp%li%site_sp) == 6 .and. size(inp%li%species) == 3 .and. inp%li%species(3)%z == 0.0_dp, &
+                 '(P) k space: six sites, three classes, the 2d class is the empty sphere')
+      if (allocated(inp%li%site_rad)) then
+        call check(maxval(abs(inp%li%site_rad - r(inp%li%site_sp))) < 1.0e-7_dp, '(P) k space: the radii per site')
+      else
+        call check(.false., '(P) k space: the radii per site')
+      end if
+    end if
+    ! by positions: two cation sublattices (antiferromagnet), anions, empty spheres on 2d
+    call put(head//'[[sublattice]]'//nl//'name = "c1"'//nl//'positions = [[0.0, 0.0, 0.0]]'//nl//'species = ["Co"]'//nl// &
+             '[[sublattice]]'//nl//'name = "c2"'//nl//'positions = [[0.0, 0.0, 0.5]]'//nl//'species = ["Co"]'//nl// &
+             an//'positions = [[0.333333333333, 0.666666666667, 0.25], [0.666666666667, 0.333333333333, 0.75]]'//nl// &
+             '[[sublattice]]'//nl//'name = "E"'//nl//'species = ["E"]'//nl// &
+             'positions = [[0.333333333333, 0.666666666667, 0.75], [0.666666666667, 0.333333333333, 0.25]]'//nl)
+    call read_run_input(f, inp, msg)
+    call check(len(msg) == 0 .and. inp%ci%st%nb == 6 .and. inp%ci%st%nlabel == 4, &
+               '(P) positions naming the 2d sites: four sublattices on six sites')
+    if (len(msg) > 0) print '(4x,a)', msg
+    ! positions without the 2d sites: the default NiAs structure
+    call put(head//'[[sublattice]]'//nl//'name = "cat"'//nl//'positions = [[0.0, 0.0, 0.0], [0.0, 0.0, 0.5]]'//nl// &
+             'species = ["Co"]'//nl//an//'positions = [[0.333333333333, 0.666666666667, 0.25], '// &
+             '[0.666666666667, 0.333333333333, 0.75]]'//nl)
+    call read_run_input(f, inp, msg)
+    call check(len(msg) == 0 .and. inp%ci%st%nb == 4 .and. inp%ci%st%nlabel == 2, &
+               '(P) positions without the 2d sites: the default four sites')
+    ! a split that matches neither
+    call put(head//cat//an//'[[sublattice]]'//nl//'name = "E"'//nl//'species = ["E"]'//nl// &
+             '[[sublattice]]'//nl//'name = "x"'//nl//'species = ["E"]'//nl// &
+             '[[sublattice]]'//nl//'name = "y"'//nl//'species = ["E"]'//nl)
+    call read_run_input(f, inp, msg)
+    call check(index(msg, 'with its optional sites') > 0, '(P) five sublattices without positions rejected, optional sites named')
+  end subroutine nias_inputs
 
   !> the CsCl-type text with radius r1 on sublattice "a" and r2 on "e"
   function with_radii(text, r1, r2) result(t)
