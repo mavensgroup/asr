@@ -377,7 +377,7 @@ contains
     if (.not. kspace) then                         ! sim_beta fixes the hardness of the screening model; it has a lattice maximum
       block
         type(screen_t) :: scr
-        call screen_structure(inp%ci%st, inp%ci%alat, inp%ci%sim_beta, scr, msg)
+        call screen_structure(inp%ci%st, inp%ci%alat, inp%ci%sim_beta, scr, msg, closure=.false.)
         if (len(msg) > 0) then; msg = '[scf] sim_beta: '//msg; return; end if
       end block
     end if

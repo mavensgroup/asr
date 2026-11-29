@@ -3,9 +3,9 @@
 
 Tests multi-site sublattices:
   1. bcc folded into a 2-site B2 cell (must match 1-site primitive bcc on a commensurate mesh).
-  2. hcp (2 sites per cell, 1 sublattice, z = 12 at ideal c/a = sqrt(8/3), z = 6 at c/a = 1.7).
+  2. hcp (2 sites per cell, 1 sublattice, z = 12 at ideal c/a = sqrt(8/3) and within 5 %, z = 6 in plane at c/a = 1.9).
   3. NiAs (4 sites per cell, 2 sublattices; ordered cations with db = 0, disordered anions on sublattice 2,
-     z = 6 out-of-plane at c/a = 1.6 and z = 6 in-plane at c/a = 1.7).
+     z = 6 out-of-plane at c/a = 1.4, z = 6 in-plane at c/a = 1.9, z = 12 within 5 % of the ideal ratio).
 
 On an L x L x L periodic supercell of the primitive cell, M_super is block-diagonalised by discrete Fourier
 transform over the L^3 commensurate wavevectors k (at k = 0 the solve is done on the neutral cell subspace, see green_k0).
@@ -272,6 +272,9 @@ def proto(name, coa=None):
     return avec, frac, avec @ frac, label
 
 
+SHELL_RTOL = 0.05   # first shell: every bond up to (1 + SHELL_RTOL) times the shortest (asr_crystal::in_first_shell)
+
+
 def sro_shell(p, tau, label, ksro):
     nb = tau.shape[1]
     sites = [b for b in range(nb) if (ksro == 0 or label[b] == ksro)]
@@ -288,8 +291,11 @@ def sro_shell(p, tau, label, ksro):
         for b2 in sites:
             v = tv + (tau[:, b2] - tau[:, b1])[:, None]
             r = np.linalg.norm(v, axis=0)
-            for j in np.flatnonzero(np.abs(r - rmin) < 1e-7 * rmin):
+            for j in np.flatnonzero((r > 1e-10) & (r <= (1.0 + SHELL_RTOL) * rmin)):
                 bonds.append((b1, b2, idx[:, j], v[:, j]))
+    rb = np.array([np.linalg.norm(bd[3]) for bd in bonds])
+    if rb.max() > (1.0 + 1e-7) * rmin:          # a shell of several lengths: harmonic mean (asr_screening::structure_sro_shell)
+        rmin = len(rb) / np.sum(1.0 / rb)
     return sites, bonds, rmin
 
 

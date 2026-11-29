@@ -52,7 +52,7 @@ module asr_class_scf
   use asr_augblk, only: blk_work_t, blk_work_init, blk_nbmax
   use asr_chain, only: ed_depth_tol, ed_nchain, ed_nlev, ed_nfall, ed_tail, chain_teams, chain_vec_par
   !$ use omp_lib, only: omp_get_max_threads, omp_set_num_threads, omp_get_max_active_levels, omp_set_max_active_levels
-  use asr_crystal, only: structure_t, ws_radius
+  use asr_crystal, only: structure_t, ws_radius, in_first_shell
   use asr_crystal_symmetry, only: symop_t, space_group, is_monomial, orbital_matrix, orbital_groups, reduction_ops
   use asr_crystal_graph, only: crystal_graph_t, crystal_graph, graph_site_ops
   use asr_lmto_alloy, only: structure_blocks
@@ -277,7 +277,7 @@ contains
         end if
       end do
     end if
-    call screen_structure(st, inp%alat, inp%sim_beta, res%screen, smsg, sub_sro=ksro)
+    call screen_structure(st, inp%alat, inp%sim_beta, res%screen, smsg, sub_sro=ksro, closure=inp%sro)
     if (len(smsg) > 0) error stop smsg
     ngen = inp%nlevels
     nlev = inp%nlevels; if (inp%nrec > 0) nlev = inp%nrec
@@ -390,6 +390,9 @@ contains
       call build_augcls_operator(sgr(kap)%cg%g, mdl, cls, sgr(kap)%perm(:, gidx(red)), cop(kap)%d, 1, ngen, cop(kap)%op, &
                                  inp%maxrank, sgr(kap)%flip, stype=sgr(kap)%stype)
       res%nodes(kap) = cop(kap)%op%nn
+      if (inp%sro .and. kap == ksro .and. ksro > 0) then
+        if (zsh(kap, kap) /= res%screen%z) error stop 'class_scf: the SRO shells of the recursion and of the screening model differ'
+      end if
       if (vb) print '(a,i0,a,i0,a,i0,a,i0,a,i0,a,i0,a,i0)', '  sublattice ', kap, ': cluster sites ', sgr(kap)%cg%n, &
         ', site group ', size(gidx), ', start orbitals ', ngrp, ', reduction group ', size(red), ', components ', inp%nsc(kap), &
         ', augmented-space nodes ', cop(kap)%op%nn
@@ -1454,7 +1457,8 @@ contains
 
     !> SRO: the first shell of the start site of the cluster of sublattice kp goes to the classes ncls + kappa'.
     !> If SRO is given for specific sublattice pairs (kp, k), the nearest shell of sublattice k around kp is selected; otherwise
-    !> the nearest shell of any sublattice around kp is selected.
+    !> the nearest shell of any sublattice around kp is selected.  A shell holds the sites up to (1 + shell_rtol) times the
+    !> nearest distance (asr_crystal::in_first_shell), as in the screening model (asr_screening::structure_sro_shell).
     subroutine shell_classes(kp, cl)
       integer, intent(in) :: kp
       integer, intent(inout) :: cl(:)
@@ -1480,14 +1484,14 @@ contains
             if (scls(i_) == k_) r2m = min(r2m, sum(dsp(:, i_)**2))
           end do
           do i_ = 2, size(dsp, 2)
-            if (scls(i_) == k_ .and. sum(dsp(:, i_)**2) <= r2m + 1.0e-9_dp) cl(i_) = ncls + k_
+            if (scls(i_) == k_ .and. in_first_shell(sum(dsp(:, i_)**2), r2m, sq=.true.)) cl(i_) = ncls + k_
           end do
         end do
       else
         r2m = huge(1.0_dp)
         do i_ = 2, size(dsp, 2); r2m = min(r2m, sum(dsp(:, i_)**2)); end do
         do i_ = 2, size(dsp, 2)
-          if (sum(dsp(:, i_)**2) <= r2m + 1.0e-9_dp) cl(i_) = ncls + cl(i_)
+          if (in_first_shell(sum(dsp(:, i_)**2), r2m, sq=.true.)) cl(i_) = ncls + cl(i_)
         end do
       end if
     end subroutine shell_classes_dsp

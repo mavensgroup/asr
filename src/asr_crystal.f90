@@ -7,10 +7,16 @@ module asr_crystal
   use asr_kinds, only: dp, pi
   implicit none
   private
-  public :: structure_t, structure_init, to_frac, to_cart, same_frac, cell_volume, ws_radius, det3, inv3
+  public :: structure_t, structure_init, to_frac, to_cart, same_frac, cell_volume, ws_radius, det3, inv3, in_first_shell
 
   !> Tolerance for geometric equality (fractional coordinates and alat units).
   real(dp), parameter, public :: geo_tol = 1.0e-6_dp
+
+  !> Relative width of the first coordination shell.  A neighbour at distance r belongs to the first shell of a site whose
+  !> nearest neighbour is at rmin when r <= (1 + shell_rtol) rmin.  Exact equality would make the shell jump with the axial
+  !> ratio: hcp has 12 neighbours at the ideal c/a and only 6 at c/a = 1.62, where the two sets of 6 differ by 0.4 %.  The
+  !> first and second shells of sc, bcc, fcc, ideal hcp and NiAs-type structures differ by 15 % or more, so they are unchanged.
+  real(dp), parameter, public :: shell_rtol = 0.05_dp
 
   type :: structure_t
     real(dp) :: avec(3, 3) = 0.0_dp       !! primitive vectors (columns), alat units
@@ -23,6 +29,20 @@ module asr_crystal
   end type structure_t
 
 contains
+
+  !> True when a neighbour at distance r (r2 = r^2 when sq) lies in the first shell of a site whose nearest neighbour is at rmin
+  !> (rmin^2 when sq).  Any length unit.
+  pure logical function in_first_shell(r, rmin, sq)
+    real(dp), intent(in) :: r, rmin
+    logical, intent(in), optional :: sq
+    logical :: squared
+    squared = .false.; if (present(sq)) squared = sq
+    if (squared) then
+      in_first_shell = r <= rmin * (1.0_dp + shell_rtol)**2
+    else
+      in_first_shell = r <= rmin * (1.0_dp + shell_rtol)
+    end if
+  end function in_first_shell
 
   !> Structure from primitive vectors (columns, alat units) and fractional basis positions with labels.  The positions are
   !> wrapped into the cell.  msg is empty on success.

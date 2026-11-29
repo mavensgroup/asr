@@ -99,7 +99,9 @@ contains
     if (len(msg) > 0) then; print '(2x,a)', msg; return; end if
     call run_input(inp, ok, r)
     call check(r%ncomp == 3 .and. size(r%nodes) == 2, 'NiAs pipeline: 3 components, 2 sublattices')
-    call check(r%screen%z == 6, 'NiAs pipeline: intra-sublattice anion SRO uses z = 6 shell')
+    ! c/a = 1.62: the 6 in-plane and the 6 out-of-plane anion neighbours lie 0.5 % apart and form one shell of 12 (width 5 %);
+    ! class_scf stops if the recursion selects another number of first-shell sites
+    call check(r%screen%z == 12, 'NiAs pipeline: intra-sublattice anion SRO uses the 12-site anion shell')
     call check(allocated(r%spec_a) .and. all(r%spec_a >= 0.0_dp), 'NiAs pipeline: ball-window spectral function non-negative')
     call check(allocated(r%epi) .and. size(r%epi) == 1, 'NiAs pipeline: one anion-anion EPI pair type in first two shells')
     if (allocated(r%epi) .and. size(r%epi) == 1) then

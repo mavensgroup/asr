@@ -58,7 +58,7 @@
 module asr_screening
   use asr_lapack, only: dgesv, dsyev, zheev, zgesv
   use asr_kinds, only: dp, pi
-  use asr_crystal, only: structure_t
+  use asr_crystal, only: structure_t, in_first_shell
   use asr_prototypes, only: prototype_bravais_data, match_cubic_bravais
   implicit none
   private
@@ -251,8 +251,11 @@ contains
   !>   Loops in two directions only (a shell in the basal plane): the set is lines f0 + s u, u the primitive integer normal of
   !>   the loop plane.  Every line meets the grid (1/D) Z^3 with D = |(L1 x L2).e| (e a unit vector with u.e /= 0); the grid
   !>   points of one line are f0 + (m / D) u.  Each line is sampled at nline midpoints s = (q - 1/2) / nline.
+  !>   Loops along one direction only (a chain shell): every loop is t v, v primitive.  With g the gcd of the t the set is the g
+  !>   planes f.v = m / g (m = 0 .. g - 1).  Each plane is sampled at nline^2 midpoints of the primitive cell of its integer
+  !>   lattice {u : u.v = 0}, from a point f0 = (m / g) w with w.v = 1.  All planes have the same area, so all points weigh alike.
   !> b: reciprocal vectors (columns, 1/Bohr); tau: basis positions (Bohr); sh, sb1, sb2: the shell bonds (structure_sro_shell);
-  !> smap: basis site -> index on the sublattice.  msg is set when the loops span fewer than two directions.
+  !> smap: basis site -> index on the sublattice.  msg is set when the shell has no closed loop.
   subroutine clustering_set(b, tau, sh, sb1, sb2, smap, nline, kc, msg)
     real(dp), intent(in) :: b(3, 3), tau(:, :), sh(:, :)
     integer, intent(in) :: sb1(:), sb2(:), smap(:), nline
@@ -324,7 +327,12 @@ contains
         end do
       end do pair
       if (all(c == 0)) then
-        msg = 'screening: the SRO shell joins the sublattice in fewer than two directions (complete clustering undefined)'
+        if (nl == 0) then
+          msg = 'screening: the SRO shell has no closed loop (complete clustering undefined)'; return
+        end if
+        call chain_planes()
+        if (len(msg) > 0) return
+        kc = matmul(b, fs(:, 1:np))
         return
       end if
       u = c / igcd3(c)
@@ -346,6 +354,53 @@ contains
     end if
     kc = matmul(b, fs(:, 1:np))
   contains
+    !> The c1 = 1 planes of a chain shell (all loops parallel): fs(:, 1:np).
+    subroutine chain_planes()
+      integer :: v(3), g, tl, w(3), u1(3), u2(3), cand(3, 2197), nc, ka, kb, mm, qq1, qq2, j1, j2, j3, best
+      logical :: found
+      v = loops(:, 1) / igcd3(loops(:, 1))
+      g = 0
+      do mm = 1, nl
+        tl = dot_product(loops(:, mm), v) / dot_product(v, v)
+        g = igcd2(g, abs(tl))
+      end do
+      found = .false.; nc = 0
+      do j1 = -6, 6; do j2 = -6, 6; do j3 = -6, 6
+        if (dot_product([j1, j2, j3], v) == 1 .and. .not. found) then; w = [j1, j2, j3]; found = .true.; end if
+        if (dot_product([j1, j2, j3], v) == 0 .and. any([j1, j2, j3] /= 0)) then; nc = nc + 1; cand(:, nc) = [j1, j2, j3]; end if
+      end do; end do; end do
+      if (.not. found) then; msg = 'clustering set: chain direction too long'; return; end if
+      ! the shortest primitive pair (u1 x u2 = +-v): a compact cell keeps the samples near the first zone
+      found = .false.; best = huge(1)
+      do ka = 1, nc
+        do kb = ka + 1, nc
+          if (all(icross(cand(:, ka), cand(:, kb)) == v) .or. all(icross(cand(:, ka), cand(:, kb)) == -v)) then
+            if (sum(cand(:, ka)**2) + sum(cand(:, kb)**2) < best) then
+              best = sum(cand(:, ka)**2) + sum(cand(:, kb)**2); u1 = cand(:, ka); u2 = cand(:, kb); found = .true.
+            end if
+          end if
+        end do
+      end do
+      if (.not. found) then; msg = 'clustering set: chain direction too long'; return; end if
+      allocate (fs(3, g * nline**2)); np = 0
+      do mm = 0, g - 1
+        do qq1 = 1, nline
+          do qq2 = 1, nline
+            np = np + 1
+            fs(:, np) = real(mm, dp) / real(g, dp) * real(w, dp) + (real(qq1, dp) - 0.5_dp) / real(nline, dp) * real(u1, dp) &
+                        + (real(qq2, dp) - 0.5_dp) / real(nline, dp) * real(u2, dp)
+            fs(:, np) = fs(:, np) - floor(fs(:, np))   ! into the unit cell: v^H G v is unchanged (gauge), the Ewald sum is accurate
+          end do
+        end do
+      end do
+    end subroutine chain_planes
+    pure integer function igcd2(a0, b0)
+      integer, intent(in) :: a0, b0
+      integer :: a, bb, tt
+      a = a0; bb = b0
+      do while (bb /= 0); tt = modulo(a, bb); a = bb; bb = tt; end do
+      igcd2 = a
+    end function igcd2
     pure integer function idet3(a1, a2, a3)
       integer, intent(in) :: a1(3), a2(3), a3(3)
       idet3 = dot_product(a1, icross(a2, a3))
@@ -373,8 +428,13 @@ contains
   !> them every rational reciprocal direction u (fractional components -2 .. 2, primitive) is tested: if c1min stays at c1_ord
   !> at four generic points along it, the line k0 + s b u is part of the set.  A line is periodic with period b u.  It is
   !> sampled at nline midpoints of weight |b u| / nline, so the measure is uniform per length.  Lines reached from several
-  !> points are counted once.  Without lines the set is the points k0, each of weight 1.  b: reciprocal vectors (columns);
-  !> p: primitive vectors (columns, Bohr).  msg is set when the minima fill a plane.
+  !> points are counted once.  Without lines the set is the points k0, each of weight 1.  If two line directions u1, u2 through a
+  !> point span a plane on which c1min stays at c1_ord (a shell that joins the sites along one direction only, a chain), the set
+  !> holds that plane.  A plane is periodic with the reciprocal vectors that lie in it.  It is sampled at nline^2 midpoints of the
+  !> cell spanned by b u1 and b u2, each of weight |b u1 x b u2| / (m nline^2), where m is the index of that cell over the
+  !> primitive cell of the plane.  So the measure is uniform per area and the same for every plane.  Planes reached from several
+  !> points are counted once.  Planes, where present, make up the set (lines and points have no area).  b: reciprocal vectors
+  !> (columns); p: primitive vectors (columns, Bohr).  msg stays empty (kept for the interface).
   subroutine ordering_set(b, p, k0, c1min, c1_ord, nline, kc, wc, msg)
     real(dp), intent(in) :: b(3, 3), p(3, 3), k0(:, :), c1_ord
     procedure(branch_fn) :: c1min
@@ -382,10 +442,10 @@ contains
     real(dp), allocatable, intent(out) :: kc(:, :), wc(:)
     character(len=:), allocatable, intent(out) :: msg
     real(dp), parameter :: sg(4) = [0.1234_dp, 0.3141_dp, 0.4567_dp, 0.7071_dp], tol = 1.0e-9_dp
-    integer :: dirs(3, 62), nd, i1, i2, i3, ip, id, nl, nloc, j, q, m, iu, jl
-    integer, allocatable :: lu(:, :), loc(:)
-    real(dp), allocatable :: lf(:, :)
-    real(dp) :: f0(3), d(3), sv, bu(3), bu2(3)
+    integer :: dirs(3, 62), nd, i1, i2, i3, ip, id, nl, nloc, j, q, m, iu, jl, npl, q2, nv(3), mi
+    integer, allocatable :: lu(:, :), loc(:), pu1(:, :), pu2(:, :), pn(:, :), pm(:)
+    real(dp), allocatable :: lf(:, :), pf(:, :)
+    real(dp) :: f0(3), d(3), sv, bu(3), bu2(3), x
     logical :: on, same
     msg = ''
     nd = 0
@@ -396,6 +456,8 @@ contains
       nd = nd + 1; dirs(:, nd) = [i1, i2, i3]
     end do; end do; end do
     allocate (lu(3, size(k0, 2) * nd), lf(3, size(k0, 2) * nd), loc(nd)); nl = 0
+    allocate (pu1(3, size(k0, 2) * nd), pu2(3, size(k0, 2) * nd), pn(3, size(k0, 2) * nd), pm(size(k0, 2) * nd), &
+              pf(3, size(k0, 2) * nd)); npl = 0
     do ip = 1, size(k0, 2)
       f0 = matmul(transpose(p), k0(:, ip)) / (2.0_dp * pi)
       nloc = 0
@@ -427,12 +489,41 @@ contains
           bu = matmul(b, real(dirs(:, loc(i1)), dp)); bu2 = matmul(b, real(dirs(:, loc(i2)), dp))
           if (abs(c1min(k0(:, ip) + 0.2371_dp * bu + 0.3617_dp * bu2) - c1_ord) < tol .and. &
               abs(c1min(k0(:, ip) + 0.4113_dp * bu + 0.1729_dp * bu2) - c1_ord) < tol) then
-            msg = 'screening: the first-shell ordering minima fill a plane (not supported)'; return
+            ! plane f.n = f0.n (fractional reciprocal coordinates, n the primitive integer normal); the same plane modulo the
+            ! reciprocal lattice when the normals agree and (f0 - f0').n is an integer
+            nv = icross(dirs(:, loc(i1)), dirs(:, loc(i2)))
+            mi = gcd3(nv); nv = nv / mi
+            if (first_nonzero(nv) < 0) nv = -nv
+            same = .false.
+            do jl = 1, npl
+              if (any(pn(:, jl) /= nv)) cycle
+              x = dot_product(f0 - pf(:, jl), real(nv, dp))
+              if (abs(x - anint(x)) < 1.0e-8_dp) then; same = .true.; exit; end if
+            end do
+            if (.not. same) then
+              npl = npl + 1; pn(:, npl) = nv; pf(:, npl) = f0; pm(npl) = mi
+              pu1(:, npl) = dirs(:, loc(i1)); pu2(:, npl) = dirs(:, loc(i2))
+            end if
           end if
         end do
       end do
     end do
-    if (nl > 0) then
+    if (npl > 0) then
+      allocate (kc(3, npl * nline**2), wc(npl * nline**2))
+      j = 0
+      do jl = 1, npl
+        bu = matmul(b, real(pu1(:, jl), dp)); bu2 = matmul(b, real(pu2(:, jl), dp))
+        do q = 1, nline
+          do q2 = 1, nline
+            j = j + 1
+            f0 = pf(:, jl) + (real(q, dp) - 0.5_dp) / real(nline, dp) * real(pu1(:, jl), dp) &
+                 + (real(q2, dp) - 0.5_dp) / real(nline, dp) * real(pu2(:, jl), dp)
+            kc(:, j) = matmul(b, f0 - floor(f0))   ! into the unit cell (v^H G v is unchanged)
+            wc(j) = norm2(cross3(bu, bu2)) / real(pm(jl) * nline**2, dp)
+          end do
+        end do
+      end do
+    else if (nl > 0) then
       allocate (kc(3, nl * nline), wc(nl * nline))
       do jl = 1, nl
         bu = matmul(b, real(lu(:, jl), dp))
@@ -446,6 +537,16 @@ contains
       allocate (wc(size(k0, 2))); wc = 1.0_dp
     end if
   contains
+    pure function icross(a1, a2) result(cr)
+      integer, intent(in) :: a1(3), a2(3)
+      integer :: cr(3)
+      cr = [a1(2) * a2(3) - a1(3) * a2(2), a1(3) * a2(1) - a1(1) * a2(3), a1(1) * a2(2) - a1(2) * a2(1)]
+    end function icross
+    pure function cross3(a1, a2) result(cr)
+      real(dp), intent(in) :: a1(3), a2(3)
+      real(dp) :: cr(3)
+      cr = [a1(2) * a2(3) - a1(3) * a2(2), a1(3) * a2(1) - a1(1) * a2(3), a1(1) * a2(2) - a1(2) * a2(1)]
+    end function cross3
     pure integer function first_nonzero(v)
       integer, intent(in) :: v(3)
       integer :: k
@@ -473,13 +574,18 @@ contains
   !> screen_lattice bit for bit.  For a general multi-site structure (hcp, NiAs, explicit cells), the basis-resolved Ewald matrix
   !> M_bb'(k) (coulomb_k_basis) gives G(k) = a (a I + M(k))^-1 and W(k) = a (I - G(k)).  sub_sro (optional): when > 0, the SRO
   !> shell (z, r1 of the shell, c1(k)) is the nearest shell of sublattice sub_sro with itself (e.g. the anion sublattice of NiAs),
-  !> while the SIM parameter beta = -W00 R1_nn / (2 G00) still uses the nearest-neighbour distance R1_nn of the structure.
-  subroutine screen_structure(st, alat, beta, s, msg, nk, sub_sro)
+  !> while the SIM parameter beta = -W00 R1_nn / (2 G00) uses the radius R1_nn of the first shell of the whole structure
+  !> (structure_sro_shell with ksro = 0: the nearest distance, or the harmonic mean of the bonds within the shell width).
+  !> closure (optional, default true): build the SRO closure (ordering and clustering end points, clip points).  Without SRO
+  !> nothing uses it: the hardness a, G00, W00 and the lattice maximum of beta do not depend on the shell.  The closure needs
+  !> every origin site of the shell to have the same coordination z.
+  subroutine screen_structure(st, alat, beta, s, msg, nk, sub_sro, closure)
     type(structure_t), intent(in) :: st
     real(dp), intent(in) :: alat, beta
     type(screen_t), intent(out) :: s
     character(len=:), allocatable, intent(out) :: msg
     integer, intent(in), optional :: nk, sub_sro
+    logical, intent(in), optional :: closure
     real(dp) :: al_brav, p_pr(3, 3), k_pr(3, 3), p(3, 3), b(3, 3), f(3), lo, hi, mid, bm, r1_nn, r1_sh
     real(dp) :: ev(st%nb), rwork(3 * st%nb), ph
     real(dp), allocatable :: tau(:, :), kv(:, :), ksp(:, :), sh(:, :), ec(:), rw_c(:)
@@ -489,9 +595,10 @@ contains
     integer :: smap(st%nb), n, nb, i1, i2, i3, ik, j, m, r, idx, nsh, nsp, ksro, nb_sro, info
     complex(dp) :: vz(st%nb, st%nb)
     real(dp), allocatable :: kcl(:, :), wcl(:), kor(:, :)
-    logical :: kzero
+    logical :: kzero, do_closure
     msg = ''
     ksro = 0; if (present(sub_sro)) ksro = sub_sro
+    do_closure = .true.; if (present(closure)) do_closure = closure
     if ((ksro == 0 .or. st%nlabel == 1) .and. match_cubic_bravais(st, p_pr, al_brav, k_pr)) then
       call screen_bravais(p_pr * (alat * al_brav), k_pr * (2.0_dp * pi / (alat * al_brav)), beta, s, msg, nk)
       return
@@ -503,9 +610,19 @@ contains
     allocate (tau(3, nb)); tau = st%tau * alat
     b(:, 1) = cross(p(:, 2), p(:, 3)); b(:, 2) = cross(p(:, 3), p(:, 1)); b(:, 3) = cross(p(:, 1), p(:, 2))
     b = 2.0_dp * pi * b / det3(p)
-    call structure_nn_distance(p, tau, r1_nn)
+    ! R1 of the SIM: the radius of the first shell of the whole structure (harmonic mean when its bonds differ in length, so
+    ! it varies smoothly with c/a; the nearest distance when they do not)
+    call structure_sro_shell(p, tau, st%label, 0, sh, sb1, sb2, nsh, nb_sro, r1_nn)
     call structure_sro_shell(p, tau, st%label, ksro, sh, sb1, sb2, nsh, nb_sro, r1_sh)
     s%z = nsh / max(nb_sro, 1); s%r1 = r1_nn; s%beta = beta
+    if (do_closure) then
+      do j = 1, nb
+        if (ksro > 0 .and. st%label(j) /= ksro) cycle
+        if (count(sb1 == j) /= s%z) then
+          msg = 'screening: the sites of the SRO shell have different first-shell coordinations (closure undefined)'; return
+        end if
+      end do
+    end if
     if (beta < 0.0_dp) then; msg = 'screening: sim_beta must be >= 0'; return; end if
     if (beta == 0.0_dp) then
       s%unscreened = .true.; s%a = huge(1.0_dp); s%g00 = 1.0_dp; s%g1 = 0.0_dp; s%w00 = 0.0_dp; s%w1 = 2.0_dp / r1_sh
@@ -597,6 +714,7 @@ contains
     s%w1 = -s%a * s%g1
     s%lambda = -s%a * s%g1 * r1_sh / (2.0_dp * s%g00**2)
     s%c1_ord = min(minval(s%c1k), minval(sp_c1))
+    if (.not. do_closure) return
     ! G at the ordering point.  The clipped structure factor ends on the branches with c1 = c1_ord.  Where they form lines
     ! (fcc X-W, close-packed and basal-plane shells), any distribution along them has alpha_1 = c1_ord; the degenerate ground
     ! states of the first-shell model fill them evenly (fcc x = 1/2: random stackings, exact).  So g_ord is the mode average of
@@ -1077,28 +1195,11 @@ contains
     sh = buf(:, 1:nsh)
   end subroutine first_shell
 
-  !> Shortest inter-site distance in the crystal structure (p, tau in Bohr).
-  subroutine structure_nn_distance(p, tau, r1)
-    real(dp), intent(in) :: p(3, 3), tau(:, :)
-    real(dp), intent(out) :: r1
-    real(dp) :: v(3), r
-    integer :: nb, b1, b2, i1, i2, i3
-    nb = size(tau, 2); r1 = huge(1.0_dp)
-    do b1 = 1, nb
-      do b2 = 1, nb
-        do i1 = -2, 2; do i2 = -2, 2; do i3 = -2, 2
-          if (b1 == b2 .and. i1 == 0 .and. i2 == 0 .and. i3 == 0) cycle
-          v = i1 * p(:, 1) + i2 * p(:, 2) + i3 * p(:, 3) + tau(:, b2) - tau(:, b1)
-          r = norm2(v)
-          if (r > 1.0e-10_dp) r1 = min(r1, r)
-        end do; end do; end do
-      end do
-    end do
-  end subroutine structure_nn_distance
-
   !> Nearest coordination shell of the structure (ksro = 0) or of sublattice ksro with itself (ksro > 0): returns all directed
   !> bond vectors sh(3, nsh) from basis sites sb1(j) to sb2(j) in the primitive cell, the number of origin basis sites nb_sro,
-  !> and the shell radius r1_sh (Bohr).
+  !> and the shell radius r1_sh (Bohr).  The shell holds every bond up to (1 + shell_rtol) times the shortest one
+  !> (asr_crystal::in_first_shell).  r1_sh is the shortest bond when all bonds have one length, otherwise their harmonic mean
+  !> (so 2 / r1_sh is the mean bare potential 2 / R of the shell).
   subroutine structure_sro_shell(p, tau, label, ksro, sh, sb1, sb2, nsh, nb_sro, r1_sh)
     real(dp), intent(in) :: p(3, 3), tau(:, :)
     integer, intent(in) :: label(:), ksro
@@ -1131,14 +1232,16 @@ contains
       do b2 = 1, nb
         if (ksro > 0 .and. label(b2) /= ksro) cycle
         do i1 = -2, 2; do i2 = -2, 2; do i3 = -2, 2
+          if (b1 == b2 .and. i1 == 0 .and. i2 == 0 .and. i3 == 0) cycle
           v = i1 * p(:, 1) + i2 * p(:, 2) + i3 * p(:, 3) + tau(:, b2) - tau(:, b1)
-          if (abs(norm2(v) - r1_sh) < 1.0e-7_dp * r1_sh) then
+          if (in_first_shell(norm2(v), r1_sh)) then
             nsh = nsh + 1; buf(:, nsh) = v; ib1(nsh) = b1; ib2(nsh) = b2
           end if
         end do; end do; end do
       end do
     end do
     sh = buf(:, 1:nsh); sb1 = ib1(1:nsh); sb2 = ib2(1:nsh)
+    if (maxval(norm2(sh, 1)) > (1.0_dp + 1.0e-7_dp) * r1_sh) r1_sh = real(nsh, dp) / sum(1.0_dp / norm2(sh, 1))
   end subroutine structure_sro_shell
 
   !> High-symmetry k points for a general reciprocal cell b (columns, 1/Bohr).  Covers the inversion-inequivalent points of the
