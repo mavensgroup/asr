@@ -158,9 +158,12 @@ module asr_class_scf
     logical :: uform = .false.                             !! SRO potential iterated in the drive u = db (screen_update)
     real(dp), allocatable :: udrive(:)                     !! u of the last iteration (e)
     real(dp), allocatable :: qch(:, :, :)                  !! qch(component, spin, l): sphere charge per channel, one spin channel
-    !> E_nu channels held at their band window (clamp_enu) in the last iteration / in the whole run.  nclamp > 0: the E_nu fixed
-    !> point lies outside the window, the result depends on the window margin, and converged is .false.
+    !> E_nu channels held at the top margin of their band window (clamp_enu) in the last iteration / in the whole run.
+    !> nclamp > 0: the E_nu fixed point lies above the window, the result depends on the window margin, and converged is .false.
     integer :: nclamp = 0, nclamp_run = 0
+    !> E_nu channels held at the floor of their window (D_l = l) in the last iteration.  The E_nu target is clamped to the same
+    !> window, so such a channel is a true fixed point (a convention, as Questaal's floor on pnu); converged may be .true.
+    integer :: nfloor = 0
     !> valence electrons per site in the 3 Ry below the contour bottom, at the first (wbelow1) and the final potential.  The
     !> occupied moments miss this weight.  It must vanish (|wbelow| < wbelow_tol); below_ok is that test.
     real(dp) :: wbelow = 0.0_dp, wbelow1 = 0.0_dp
@@ -244,7 +247,9 @@ contains
     real(dp), allocatable :: tmp(:), cum(:), yc(:, :, :), vtmp(:, :), etmp(:, :), esum(:)
     real(dp) :: alpha(0:2), c, avw, rmin, fs, nelec, ef, nn, dvc, dv, e, elo, ehi, flo, fhi, vm, qcell, rlo, rhi, etot, ep, br
     real(dp) :: ef_in, r2n, denu, rdv, efshift, rsph
-    integer :: npass, efmode, pdv, sgdv, kdv
+    integer :: npass, efmode, pdv, sgdv, kdv, cside
+    real(dp) :: etgt
+    logical :: lmv
     real(dp), allocatable :: molo(:, :, :, :), mohi(:, :, :, :), dslo(:, :, :), dshi(:, :, :)
     integer, allocatable :: pk(:), zsh(:, :)
     real(dp), allocatable :: ahat(:, :)
@@ -486,7 +491,7 @@ contains
     call timer_stop(res%timer, tb_setup)
 
     do it = 1, inp%maxit
-      ed_nchain = 0; ed_nlev = 0; ed_nfall = 0; res%nclamp = 0
+      ed_nchain = 0; ed_nlev = 0; ed_nfall = 0; res%nclamp = 0; res%nfloor = 0
       tw_it = wall_seconds()
       do p = 1, ncomp
         n = cr(p)%mesh%n
@@ -702,7 +707,11 @@ contains
             if (rdv > dv) then; dv = rdv; pdv = p; sgdv = sg; kdv = k; end if
           end do
           do l = 0, 2
-            xout(i + n + 1 + l) = enu(l, sg, p) + 0.7_dp * mom(p, sg, 1, l) / max(mom(p, sg, 0, l), 1.0e-6_dp)
+            ! the E_nu target is held in the window of this potential, as E_nu itself is below: a channel whose target lies
+            ! under the floor then has a vanishing residual at the floor (a fixed point), not a residual that never closes
+            etgt = enu(l, sg, p) + 0.7_dp * mom(p, sg, 1, l) / max(mom(p, sg, 0, l), 1.0e-6_dp)
+            lmv = clamp_enu(cr(p)%mesh, cr(p)%v(:, sg), l, inp%spec(psp(p))%nvl(l) - l - 1, inp%spec(psp(p))%z, c, etgt)
+            xout(i + n + 1 + l) = etgt
             denu = max(denu, abs(xout(i + n + 1 + l) - xin(i + n + 1 + l)))
           end do
         end do
@@ -759,9 +768,14 @@ contains
           cr(p)%v(1, sg) = cr(p)%v(2, sg)
           do l = 0, 2
             enu(l, sg, p) = xin(i + n + 1 + l) + max(-0.08_dp, min(0.08_dp, xnext(i + n + 1 + l) - xin(i + n + 1 + l)))
-            if (clamp_enu(cr(p)%mesh, cr(p)%v(:, sg), l, inp%spec(psp(p))%nvl(l) - l - 1, inp%spec(psp(p))%z, c, enu(l, sg, p))) then
-              res%nclamp = res%nclamp + 1; res%nclamp_run = res%nclamp_run + 1
-              if (vb) print '(a,i0,a,i0,a,i0,a,f9.5)', '    E_nu outside its band window: component ', p, ' spin ', sg, ' l ', l, ' -> ', enu(l, sg, p)
+            if (clamp_enu(cr(p)%mesh, cr(p)%v(:, sg), l, inp%spec(psp(p))%nvl(l) - l - 1, inp%spec(psp(p))%z, c, enu(l, sg, p), &
+                          cside)) then
+              if (cside > 0) then
+                res%nclamp = res%nclamp + 1; res%nclamp_run = res%nclamp_run + 1
+                if (vb) print '(a,i0,a,i0,a,i0,a,f9.5)', '    E_nu above its band window: component ', p, ' spin ', sg, ' l ', l, ' -> ', enu(l, sg, p)
+              else
+                res%nfloor = res%nfloor + 1
+              end if
             end if
           end do
         end do
@@ -822,11 +836,14 @@ contains
         call timer_start(res%timer, tb_io); call write_potentials(); call timer_stop(res%timer, tb_io)
       end if
       res%hist_wall(it) = wall_seconds() - tw_it
-      ! dV below the tolerance with E_nu held at its window is not a fixed point (the result would depend on the window margin)
+      ! dV below the tolerance with E_nu held at the top margin is not a fixed point (the result would depend on the margin);
+      ! E_nu held at the floor is one, since its target is held there too
       if (dv < inp%tol .and. it > 3) then; res%converged = (res%nclamp == 0); exit; end if
     end do
-    if (res%nclamp > 0) print '(a,i0,a)', '  WARNING: E_nu held at its band window in the last iteration (', res%nclamp, &
+    if (res%nclamp > 0) print '(a,i0,a)', '  WARNING: E_nu held at the top of its band window in the last iteration (', res%nclamp, &
       ' channels): not a fixed point, the result depends on the window margin'
+    if (res%nfloor > 0) print '(a,i0,a)', '  note: E_nu held at the floor of its band window, D_l = l (', res%nfloor, &
+      ' channels in the last iteration; a fixed point by convention)'
     if (res%nnoncausal > 0) print '(a,i0,a,i0,a)', '  WARNING: Green function not causal at ', res%nnoncausal, ' of ', res%nnode, &
       ' contour node values in the last iteration (truncated energy-dependent chain; manual, theory/energy_dependent)'
     ! valence weight below the contour bottom at the final potential (the occupied moments would miss it)

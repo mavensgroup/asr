@@ -257,6 +257,7 @@ module asr_report
 
     ! Diagnostics
     integer :: nclamp = 0, nclamp_run = 0
+    integer :: nfloor = 0                  !! E_nu channels held at the floor D_l = l (a fixed point by convention)
     integer :: nnoncausal = 0, nnode = 0
     real(dp) :: wbelow1 = 0.0_dp, wbelow = 0.0_dp, wbelow_lim = 1.0e-3_dp
     logical :: below_ok = .true.
@@ -1064,6 +1065,7 @@ contains
 
     if (r%nclamp == 0) then; st = 'OK'; else; st = 'FAIL'; end if
     call wcheck(u, 'E_nu held at its window, last / whole run', trim(itoa(r%nclamp)) // ' / ' // trim(itoa(r%nclamp_run)), '0', st)
+    if (r%nfloor > 0) call wcheck(u, 'E_nu at the floor D_l = l, last iteration', trim(itoa(r%nfloor)), 'info', 'OK')
 
     if (trim(r%method) == 'kspace') then
       if (abs(r%eband - r%sumev) <= 1.0e-5_dp) then; st = 'OK'; else; st = 'WARN'; end if
@@ -1422,6 +1424,7 @@ contains
     write (u, '(a,es24.16,a)') '    "wbelow_final_e": ', r%wbelow, ','
     write (u, '(a,i0,a)') '    "nclamp_last": ', r%nclamp, ','
     write (u, '(a,i0,a)') '    "nclamp_run": ', r%nclamp_run, ','
+    write (u, '(a,i0,a)') '    "nfloor_last": ', r%nfloor, ','
     write (u, '(a,es24.16)') '    "qcell_e": ', r%qcell
     write (u, '(a)') '  },'
 

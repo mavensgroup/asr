@@ -334,6 +334,7 @@ contains
     ! Diagnostics
     rep%nclamp = res%nclamp
     rep%nclamp_run = res%nclamp_run
+    rep%nfloor = res%nfloor
     rep%below_ok = .true.
 
     ! Timing: the parts from the SCF and the DOS; the total is the whole run so far, as the end-of-run line

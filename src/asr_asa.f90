@@ -84,9 +84,12 @@ module asr_asa
     real(dp) :: eband = 0.0_dp, sumev = 0.0_dp
     integer :: iter = 0
     logical :: converged = .false.
-    !> E_nu channels held at their band window (clamp_enu) in the last iteration / in the whole run.  nclamp > 0: the result
-    !> depends on the window margin and is reported as not converged.
+    !> E_nu channels held at the top margin of their band window (clamp_enu) in the last iteration / in the whole run.
+    !> nclamp > 0: the result depends on the window margin and is reported as not converged.
     integer :: nclamp = 0, nclamp_run = 0
+    !> E_nu channels held at the floor of their window (D_l = l) in the last iteration.  The E_nu target is clamped to the same
+    !> window, so such a channel is a true fixed point (a convention, as Questaal's floor on pnu).
+    integer :: nfloor = 0
     !! SCF history, rows 1:iter (dV in Ry; moment in mu_B and qnet in electrons per class; total energy per atom in Ry)
     real(dp), allocatable :: hist_dv(:), hist_ef(:), hist_moment(:, :), hist_qnet(:, :), hist_etot(:)
     !> report data, last iteration.  eterm(n_et): the terms of etot per atom (asr_runstats et_*; their sum is etot to rounding;
@@ -150,7 +153,9 @@ contains
     type(anderson_t) :: mixer
     real(dp) :: c, avw, ef, nelec, dv, dvc, e, ratio, qcore_s, qval_s, etot, sumev, eband
     real(dp), allocatable :: esum(:)
-    integer :: ncl, nsp, it, ic, s, l, is, k, n, ia, nod
+    integer :: ncl, nsp, it, ic, s, l, is, k, n, ia, nod, cside
+    real(dp) :: etgt
+    logical :: lmv
     logical :: vb, core_ok
     type(asa_class_result_t), allocatable :: cr(:)
     real(dp) :: tw0, tc0, tw_it
@@ -362,7 +367,11 @@ contains
           xout(offx(ic) + (s - 1) * n + 1) = xout(offx(ic) + (s - 1) * n + 2)
           do l = 0, 2
             ratio = cr(ic)%q(1, l, s) / max(cr(ic)%q(0, l, s), 1.0e-6_dp)
-            xout(offx(ic) + n * nsp + 3 * (s - 1) + l + 1) = enu(l, s, ic) + 0.7_dp * ratio
+            ! the E_nu target is held in the window of this potential, as E_nu itself is below: a target under the floor then
+            ! leaves a vanishing residual at the floor (a fixed point), not a residual that never closes
+            etgt = enu(l, s, ic) + 0.7_dp * ratio
+            lmv = clamp_enu(cr(ic)%mesh, cr(ic)%v(:, s), l, inp%cls(ic)%nvl(l) - l - 1, inp%cls(ic)%z, c, etgt)
+            xout(offx(ic) + n * nsp + 3 * (s - 1) + l + 1) = etgt
           end do
         end do
         deallocate (ntot, vh, exc, vxc, rho)
@@ -416,7 +425,7 @@ contains
         end do
         if (nsp == 1) hubv(2, ic) = hubv(1, ic)
       end do
-      res%nclamp = 0
+      res%nclamp = 0; res%nfloor = 0
       do ic = 1, ncl
         n = cr(ic)%mesh%n
         do s = 1, nsp
@@ -429,9 +438,13 @@ contains
           do l = 0, 2
             ii = offx(ic) + n * nsp + 3 * (s - 1) + l + 1
             enu(l, s, ic) = xin(ii) + max(-inp%denumax, min(inp%denumax, xnext(ii) - xin(ii)))
-            if (clamp_enu(cr(ic)%mesh, cr(ic)%v(:, s), l, inp%cls(ic)%nvl(l) - l - 1, inp%cls(ic)%z, c, enu(l, s, ic))) then
-              res%nclamp = res%nclamp + 1; res%nclamp_run = res%nclamp_run + 1
-              if (vb) print '(a,i0,a,i0,a,i0,a,f9.5)', '    E_nu outside its band window: class ', ic, ' spin ', s, ' l ', l, ' -> ', enu(l, s, ic)
+            if (clamp_enu(cr(ic)%mesh, cr(ic)%v(:, s), l, inp%cls(ic)%nvl(l) - l - 1, inp%cls(ic)%z, c, enu(l, s, ic), cside)) then
+              if (cside > 0) then
+                res%nclamp = res%nclamp + 1; res%nclamp_run = res%nclamp_run + 1
+                if (vb) print '(a,i0,a,i0,a,i0,a,f9.5)', '    E_nu above its band window: class ', ic, ' spin ', s, ' l ', l, ' -> ', enu(l, s, ic)
+              else
+                res%nfloor = res%nfloor + 1
+              end if
             end if
           end do
         end do
@@ -457,8 +470,10 @@ contains
       end if
       if (dv < inp%tol .and. it > 3) then; res%converged = (res%nclamp == 0); exit; end if
     end do
-    if (res%nclamp > 0 .and. vb) print '(a,i0,a)', '  WARNING: E_nu held at its band window in the last iteration (', res%nclamp, &
+    if (res%nclamp > 0 .and. vb) print '(a,i0,a)', '  WARNING: E_nu held at the top of its band window in the last iteration (', res%nclamp, &
       ' channels): not a fixed point, the result depends on the window margin'
+    if (res%nfloor > 0 .and. vb) print '(a,i0,a)', '  note: E_nu held at the floor of its band window, D_l = l (', res%nfloor, &
+      ' channels in the last iteration; a fixed point by convention)'
     call xc_finalize(xf)
     ! final parameters at converged potential and E_nu
     do ic = 1, ncl

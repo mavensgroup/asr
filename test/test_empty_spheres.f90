@@ -141,7 +141,7 @@ contains
     type(potpar_l_t) :: pp, pr
     real(dp), allocatable :: v(:)
     real(dp) :: eb, et, x, e, d_ex, err_b, err_t, err_d, err_r, en
-    integer :: l
+    integer :: l, side
     logical :: moved
     call make_radmesh(0.0_dp, s, 0.012_dp, m, c_nonrel)
     allocate (v(m%n)); v = v0
@@ -159,6 +159,20 @@ contains
       en = -0.4_dp
       moved = clamp_enu(m, v, l, 0, 0.0_dp, c_nonrel, en)
       call check(.not. moved .and. en == -0.4_dp, '(A) flat potential: the start E_nu = -0.4 Ry lies in the window')
+      ! side of the clamp; and the floor as a fixed point: E_nu at the floor and a target under it give a zero residual
+      en = eb - 0.2_dp
+      moved = clamp_enu(m, v, l, 0, 0.0_dp, c_nonrel, en, side)
+      call check(moved .and. side == -1 .and. en == eb, '(A) clamp_enu: an E_nu under the floor goes to the floor, side -1')
+      e = eb - 0.15_dp                                ! the SCF target: E_nu + 0.7 (centre of gravity - E_nu), under the floor
+      moved = clamp_enu(m, v, l, 0, 0.0_dp, c_nonrel, e, side)
+      call check(e - en == 0.0_dp, '(A) clamped target and clamped E_nu agree at the floor: the E_nu residual vanishes')
+      en = et
+      moved = clamp_enu(m, v, l, 0, 0.0_dp, c_nonrel, en, side)
+      call check(moved .and. side == 1 .and. en < et, '(A) clamp_enu: an E_nu at the band top goes below the margin, side +1')
+      en = 0.5_dp * (eb + et) - 0.1_dp * (et - eb)
+      x = en
+      moved = clamp_enu(m, v, l, 0, 0.0_dp, c_nonrel, en, side)
+      call check(.not. moved .and. side == 0 .and. en == x, '(A) clamp_enu: an E_nu inside the window is unchanged bit for bit')
     end do
     print '(4x,a,4es10.2)', 'flat potential errors: bottom, top (rel.), D_l, relativistic - nonrel. D_l:', err_b, err_t, err_d, err_r
     call check(err_b < 1.0e-7_dp, '(A) flat potential: band bottom (D_l = l) at E = V0 (mesh error about 2e-8)')

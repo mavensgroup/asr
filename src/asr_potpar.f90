@@ -16,8 +16,10 @@ module asr_potpar
   public :: potpar_l_t, potpar_at_enu, band_window, clamp_enu, enu_window_margin
 
   !> clamp_enu keeps E_nu below etop - enu_window_margin * (etop - ebot).  A numerical safeguard of the SCF path: a result is
-  !> valid only if the clamp is not active in the last iteration (the SCF drivers count it; then the result does not depend on
-  !> this number).  Changed by tests only.
+  !> valid only if the top clamp is not active in the last iteration (the SCF drivers count it; then the result does not
+  !> depend on this number).  The floor ebot (D_l = l) has no margin.  An E_nu held at the floor is a convention (Questaal's
+  !> floor on the fractional part of pnu), and the SCF drivers clamp the E_nu target too, so that it is a true fixed point.
+  !> Changed by tests only.
   real(dp) :: enu_window_margin = 0.05_dp
 
   type :: potpar_l_t
@@ -178,18 +180,24 @@ contains
   end subroutine band_window
 
   !> E_nu kept inside [ebot, etop - enu_window_margin (5 %) of the band window] of its own branch (see band_window); returns
-  !> .true. if it was moved
-  logical function clamp_enu(m, v, l, nodes, z, c, enu) result(moved)
+  !> .true. if it was moved.  side (optional) tells where it was moved: -1 up to the floor ebot, +1 down to the top margin,
+  !> 0 not moved.  An E_nu inside the window is returned unchanged, bit for bit.
+  logical function clamp_enu(m, v, l, nodes, z, c, enu, side) result(moved)
     type(radmesh_t), intent(in) :: m
     real(dp), intent(in) :: v(:), z, c
     integer, intent(in) :: l, nodes
     real(dp), intent(inout) :: enu
+    integer, intent(out), optional :: side
     real(dp) :: eb, et, e0
     call band_window(m, v, l, nodes, z, c, eb, et)
     e0 = enu
     moved = .false.
+    if (present(side)) side = 0
     if (.not. (eb < et .and. abs(eb) < 1.0e3_dp .and. abs(et) < 1.0e3_dp)) return     ! window not found: leave E_nu
     enu = max(eb, min(et - enu_window_margin * (et - eb), enu))
     moved = (enu /= e0)
+    if (present(side) .and. moved) then
+      side = 1; if (e0 < eb) side = -1
+    end if
   end function clamp_enu
 end module asr_potpar

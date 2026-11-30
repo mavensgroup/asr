@@ -1505,6 +1505,7 @@ contains
     ! Diagnostics
     rep%nclamp = res%nclamp
     rep%nclamp_run = res%nclamp_run
+    rep%nfloor = res%nfloor
     rep%nnoncausal = res%nnoncausal
     rep%nnode = res%nnode
     rep%wbelow1 = res%wbelow1

@@ -123,12 +123,22 @@ band values: they leave out the electron-phonon and the Stoner enhancement.
 | Check | Limit | Status when not met |
 |---|---|---|
 | SCF converged (\(dV\)) | `tolerance` | `FAIL` |
-| \(E_\nu\) held at its band window, last iteration / whole run | 0 in the last iteration | `FAIL` |
+| \(E_\nu\) held at the top of its band window, last iteration / whole run | 0 in the last iteration | `FAIL` |
+| \(E_\nu\) at the floor \(D_l = l\), last iteration (printed only when nonzero) | none | `info` |
 | non-causal contour values (\(-\mathrm{Im}\,G \le 0\)), recursion | 0 | `WARN` |
 | valence weight below the contour bottom, first / final potential, recursion | \(10^{-3}\) e | `WARN` |
 | cell charge residual, recursion | \(10^{-3}\) e per site | `WARN` |
 | band energy from the moments against the eigenvalue sum, k-space | \(10^{-5}\) Ry | `WARN` |
 | recursion depth used, terminator fallbacks, Anderson restarts, \(E_F\) passes | none | `info` |
+
+The band window of a channel runs from the floor, where the logarithmic derivative is \(D_l = l\), to 5 % below the band top.
+The SCF keeps \(E_\nu\) inside it.
+It also keeps the \(E_\nu\) target inside it, at the potential of the same iteration.
+So a channel whose centre of gravity lies under the floor converges with \(E_\nu\) at the floor.
+This is a convention: Questaal applies the same floor to the fractional part of \(P_l\).
+It occurs in the nodeless channels of empty spheres, whose weight comes from the tails of the neighbours' states.
+A channel held at the top margin is not a fixed point, and the run is reported as not converged.
+The JSON key `nfloor_last` counts the channels at the floor.
 
 ## The summary `asr.json`
 
