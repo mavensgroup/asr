@@ -72,7 +72,8 @@ module asr_class_scf
   use asr_crystal_graph, only: crystal_graph_t, crystal_graph, graph_site_ops
   use asr_lmto_alloy, only: structure_blocks
   use asr_sublattice
-  use asr_contour, only: contour_nodes_closed, contour_nodes_fermi, fermi_npole, fermi_nodes_count, gauss_legendre
+  use asr_contour, only: contour_nodes_closed, contour_nodes_fermi, fermi_npole, fermi_nodes_count, gauss_legendre, &
+                         contour_nodes_fermi_dos, fermi_dos_nodes_count, sommerfeld_t0
   use asr_mixing, only: anderson_t, anderson_init, anderson_step
   use asr_screening, only: screen_t, screen_structure, screen_matrix, screen_update, screen_project, mode_f, screen_structure_shells
   use asr_epi
@@ -168,6 +169,10 @@ module asr_class_scf
     !> occupied moments miss this weight.  It must vanish (|wbelow| < wbelow_tol); below_ok is that test.
     real(dp) :: wbelow = 0.0_dp, wbelow1 = 0.0_dp
     logical :: below_ok = .true.
+    !> Fermi contour (fermi_kt > 0): dos_thermal = D_T(E_F), the thermally broadened DOS per site (all spins, states/Ry) at the
+    !> final potential, and etot_t0 = etot - (pi^2/6) (kT)^2 D_T, the energy at T = 0 to O(T^4) (asr_contour::sommerfeld_t0).
+    !> Closed contour (fermi_kt = 0): etot_t0 = etot, dos_thermal = 0.
+    real(dp) :: dos_thermal = 0.0_dp, etot_t0 = 0.0_dp
     !> contour node values (node, start orbital, component, spin) of the last moment evaluation, and how many of them are not
     !> causal: -Im G <= 0 (edc) or the block -Im G not positive semidefinite (ed3).  A Herglotz function has none.  The
     !> truncated energy-dependent chain can have some (manual/src/theory/energy_dependent.md, causality); the charges then carry the chain error there.
@@ -853,6 +858,16 @@ contains
     if (vb .or. abs(res%wbelow) >= wbelow_tol) print '(a,es10.2,a)', '  valence weight within 3 Ry below the contour bottom, final potential:', &
       res%wbelow, ' electrons per site (must vanish)'
     if (abs(res%wbelow) >= wbelow_tol) print '(a)', '  WARNING: states below the contour bottom: the charges and the energy miss them'
+    ! Fermi smearing raises the energy by (pi^2/6) (kT)^2 D(E_F) at fixed electron count.  D_T at the final potential (the
+    ! parameters of weight_below: the mixed potential after the last iteration, within the tolerance of the last one) and E_F of
+    ! the last iteration give the energy at T = 0 to O(T^4).
+    res%etot_t0 = res%etot; res%dos_thermal = 0.0_dp
+    if (inp%fermi_kt > 0.0_dp) then
+      call dos_thermal(res%ef, res%dos_thermal)
+      res%etot_t0 = sommerfeld_t0(res%etot, inp%fermi_kt, res%dos_thermal)
+      if (vb) print '(a,f9.4,a,f18.8,a)', '  thermal DOS D_T(E_F) =', res%dos_thermal, ' /site/Ry;  E_tot at T = 0 (Sommerfeld) =', &
+        res%etot_t0, ' Ry/site'
+    end if
     if (res%uform) res%udrive = ucur
     call xc_finalize(xf)
     do p = 1, ncomp
@@ -1576,6 +1591,29 @@ contains
         wb = wb - fs * w(pp_) * worbk(o, pcl(pp_)) * aimag(wq(j) * gz(j, o, pp_, gg)) / pi
       end do; end do; end do; end do
     end subroutine weight_below
+
+    !> dt = D_T(efv) = int (-df/dE) n(E) dE per site, all spins (states/Ry), at the current parameters: the DOS of the channel
+    !> charges (gz) on the contour of asr_contour::contour_nodes_fermi_dos.  The chains run at full depth: the central difference
+    !> at the Matsubara points needs G free of the jumps that the adaptive depth makes.  Cost: 48 + 2 npole energies, once.
+    subroutine dos_thermal(efv, dt)
+      real(dp), intent(in) :: efv
+      real(dp), intent(out) :: dt
+      integer, parameter :: nline = 48
+      complex(dp), allocatable :: zq(:), wq(:), gz(:, :, :, :)
+      real(dp) :: dtol
+      integer :: npl, nn, j, o, gg, pp_
+      npl = fermi_npole(inp%fermi_kt); if (inp%fermi_poles > 0) npl = inp%fermi_poles
+      nn = fermi_dos_nodes_count(npl, nline)
+      allocate (zq(nn), wq(nn), gz(nn, nomax, ncomp, nsp))
+      call contour_nodes_fermi_dos(efv, inp%fermi_kt, npl, nline, zq, wq)
+      dtol = ed_depth_tol; ed_depth_tol = 0.0_dp
+      call chain_greens(zq, gz, tbk=tb_thermal)
+      ed_depth_tol = dtol
+      dt = 0.0_dp
+      do gg = 1, nsp; do pp_ = 1, ncomp; do o = 1, norb(pcl(pp_)); do j = 1, nn
+        dt = dt - fs * w(pp_) * worbk(o, pcl(pp_)) * aimag(wq(j) * gz(j, o, pp_, gg)) / pi
+      end do; end do; end do; end do
+    end subroutine dos_thermal
 
     !> SRO: the first shell of the start site of the cluster of sublattice kp goes to the classes ncls + kappa'.
     !> If SRO is given for specific sublattice pairs (kp, k), the nearest shell of sublattice k around kp is selected; otherwise

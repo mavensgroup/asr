@@ -125,6 +125,37 @@ where \(C\) is a semicircle in the upper half-plane from \(E_\text{bot}\) to
 `contour_points`). For a finite temperature `fermi_kt` the contour is
 extended by Matsubara poles (`contour_nodes_fermi`, `fermi_poles`).
 
+### Fermi temperature and resolution
+
+The Matsubara poles lie at \(\mu + i(2n+1)\pi kT\). The lowest one is \(\pi kT\) above the
+real axis. A chain of \(m\) steps resolves structure of about \(W/m\) in a band of width \(W\).
+At a node closer to the axis \(G\) depends on the terminator. It also depends on the position
+of the chain's quasi-discrete poles relative to \(E_F\). These positions move with \(m\). The
+total energy then oscillates with the number of steps. In a magnetic compound with empty
+spheres this oscillation reached 2 mRy per site at `fermi_kt` = 0.001 and 60 to 72 steps. At
+`fermi_kt` = 0.008 it fell to 0.16 mRy per site. The charges and moments hardly depend on it.
+
+A larger \(kT\) adds the Sommerfeld term to the energy. At a fixed electron count
+
+\[
+E(T) = E_0 + \frac{\pi^2}{6}(kT)^2 D(\mu) + O(T^4).
+\]
+
+This also holds for the self-consistent Kohn-Sham energy. The energy is stationary in the
+density, so the change of the density enters at order \(T^4\). The code evaluates the thermally
+broadened DOS
+
+\[
+D_T(\mu) = \int \Big(-\frac{\partial f}{\partial E}\Big) n(E)\,dE
+\]
+
+on its own contour (`contour_nodes_fermi_dos`). The function \(-\partial f/\partial E\) decays on both
+sides. So the path is one line at the height of the Fermi contour, plus the Matsubara points.
+These are double poles of \(-\partial f/\partial z\) with residue \(-kT\,G'(z_n)\). A central difference
+gives \(G'(z_n)\). The chains run at full depth for this step. \(D_T\) differs from \(D\) by order
+\(T^2\). So \(E_0 = E(T) - \tfrac{\pi^2}{6}(kT)^2 D_T\) is correct to order \(T^4\). `test_contour` checks
+\(D_T\) on discrete levels to \(10^{-6}\). It checks the order \(T^4\) on a semicircular band.
+
 ## Reference methods
 
 Independent of the continued-fraction machinery the code provides:

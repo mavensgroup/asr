@@ -246,6 +246,10 @@ module asr_report
     ! Energy breakdown (hubbard: some component has +U; then the et_hubbard term is reported)
     logical :: hubbard = .false.
     real(dp) :: etot = 0.0_dp
+    !> Fermi contour (recursion, fermi_kt > 0): etot_t0 = etot - (pi^2/6) (kT)^2 D_T(E_F), the energy at T = 0 to O(T^4);
+    !> dos_thermal = D_T(E_F) per site (states/Ry).  thermal_on: both were computed.
+    logical :: thermal_on = .false.
+    real(dp) :: etot_t0 = 0.0_dp, dos_thermal = 0.0_dp
     real(dp) :: eterm(n_et) = 0.0_dp
     real(dp), allocatable :: ecomp(:, :)        !! (n_et, ncomp)
 
@@ -881,6 +885,12 @@ contains
     call wline(u, ' ' // repeat('-', 67))
     write (buf, '(f22.8)') r%etot
     call wline(u, ' ' // lj('total energy E_tot', 46) // buf(1:22))
+    if (r%thermal_on) then
+      write (buf, '(f22.8)') r%etot_t0
+      call wline(u, ' ' // lj('E_tot at T = 0: E_tot - (pi^2/6) (kT)^2 D_T', 46) // buf(1:22))
+      call wline(u, ' Fermi smearing kT ' // trim(ftoa(r%fermi_kt * 1000.0_dp, 3)) // ' mRy; thermal DOS D_T(E_F) ' // &
+                 trim(ftoa(r%dos_thermal, 4)) // ' states/site/Ry (Sommerfeld, error O(T^4))')
+    end if
 
     if (.not. (allocated(r%ecomp) .and. r%ncomp > 1)) return
     call wline(u, '')
@@ -1328,6 +1338,10 @@ contains
 
     write (u, '(a,es24.16,a)') '  "fermi_energy_ry": ', r%ef, ','
     write (u, '(a,es24.16,a)') '  "total_energy_ry_per_site": ', r%etot, ','
+    if (r%thermal_on) then
+      write (u, '(a,es24.16,a)') '  "total_energy_t0_ry_per_site": ', r%etot_t0, ','
+      write (u, '(a,es24.16,a)') '  "dos_ef_thermal_per_site_per_ry": ', r%dos_thermal, ','
+    end if
 
     write (u, '(a)') '  "energy_terms_ry_per_site": {'
     do k = 1, nkey

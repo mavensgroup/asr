@@ -78,6 +78,12 @@ The reduction is exact.
 * `ed_terminator`: keep the default `hull`. At 24 or 36 steps all three tails
   agree within 0.005 muB. Do not use `bp` for SCF runs (see [Recursion and terminators](../theory/recursion.html)).
 * `fermi_kt` > 0 helps the SCF because \(N(E_F)\) becomes smooth.
+* Total energies need a larger `fermi_kt` than the SCF. The lowest Matsubara pole lies
+  \(\pi kT\) above the real axis. A chain of \(m\) steps resolves about \(W/m\) for a band
+  width \(W\). Below that scale \(G\) depends on the tail. The energy then oscillates with the
+  number of steps by up to 2 mRy per site. Choose \(\pi kT\) above \(W/m\). For 60 to 72 steps
+  this means `fermi_kt` near 0.008. Compare the energies at \(T = 0\) of the report
+  (`total_energy_t0_ry_per_site`).
 * Long chains on ordered cells carry a length error near \(10^{-3}\) e. On B2
   CuZn (route `ed3`, periodic graph of 16 cubes) the Cu charge transfer is 0.13 e. It moves
   by \(7.8\times10^{-4}\) e from 96 to 256 steps, and \(E_F\) by 1.1 mRy. Between 64 and 192

@@ -1488,6 +1488,7 @@ contains
     rep%converged = res%converged
     rep%ef = res%ef
     rep%etot = res%etot
+    rep%thermal_on = inp%ci%fermi_kt > 0.0_dp; rep%etot_t0 = res%etot_t0; rep%dos_thermal = res%dos_thermal
     rep%eterm = res%eterm
     if (allocated(res%ecomp)) rep%ecomp = res%ecomp
     if (allocated(res%hist_etot)) rep%hist_etot = res%hist_etot

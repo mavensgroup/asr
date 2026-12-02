@@ -63,6 +63,18 @@ The total energy has the Kohn-Sham form: the output density in the input potenti
 The Fermi smearing entropy is not included. The report lists its terms; their sum is
 \(E_{tot}\) to rounding.
 
+With `fermi_kt` > 0 the occupations follow a Fermi function. This raises the energy by
+\(\tfrac{\pi^2}{6}(kT)^2 D(E_F)\) at a fixed electron count. The report therefore adds
+\(E_{tot}\) at \(T = 0\):
+
+\[
+E_0 = E_{tot} - \frac{\pi^2}{6}(kT)^2 D_T(E_F) .
+\]
+
+\(D_T\) is the thermally broadened DOS at \(E_F\) per site. Its error and the error of
+\(E_0\) are of order \(T^4\). Use \(E_0\) for energy differences between runs
+([Recursion and terminators](theory/recursion.html), Fermi temperature and resolution).
+
 | Term | Formula |
 |---|---|
 | valence band energy | \(\sum_l (q_{1,l} + E_{\nu,l} Q_l)\), \(Q_l\) the sphere charge of the channel |
@@ -153,6 +165,7 @@ the text report. Numbers carry the full double precision; units are in the key n
 | `method` | route, levels, recursion steps, rank, spin, XC |
 | `status` | `converged`, `iterations`, `warnings` (the list of the report) |
 | `fermi_energy_ry`, `total_energy_ry_per_site` | \(E_F\), \(E_{tot}\) |
+| `total_energy_t0_ry_per_site`, `dos_ef_thermal_per_site_per_ry` | \(E_0\) at \(T = 0\) and \(D_T(E_F)\); recursion runs with `fermi_kt` > 0 only |
 | `energy_terms_ry_per_site` | the terms of \(E_{tot}\) |
 | `components` | per component: label, species, sublattice, \(Z\), concentration, weight, net charge, moment, s/p/d occupations, s/p/d DOS at \(E_F\), energy terms; with +U also `hubbard` (`ueff_ry`, `shift_ry` and `nd_e` per spin) |
 | `dos_ef_per_site_per_ry` | \(N(E_F)\) per site |
