@@ -153,8 +153,35 @@ on its own contour (`contour_nodes_fermi_dos`). The function \(-\partial f/\part
 sides. So the path is one line at the height of the Fermi contour, plus the Matsubara points.
 These are double poles of \(-\partial f/\partial z\) with residue \(-kT\,G'(z_n)\). A central difference
 gives \(G'(z_n)\). The chains run at full depth for this step. \(D_T\) differs from \(D\) by order
-\(T^2\). So \(E_0 = E(T) - \tfrac{\pi^2}{6}(kT)^2 D_T\) is correct to order \(T^4\). `test_contour` checks
-\(D_T\) on discrete levels to \(10^{-6}\). It checks the order \(T^4\) on a semicircular band.
+\(T^2\). So \(E_0 = E(T) - \tfrac{\pi^2}{6}(kT)^2 D_T\) is correct to order \(T^4\). The remainder at a fixed
+electron count is
+
+\[
+E(T) - \frac{\pi^2}{6}(kT)^2 D_T - E_0 = \pi^4 (kT)^4 \Big[\frac{11}{360} D'' - \frac{1}{72}\frac{D'^2}{D}\Big] + O(T^6),
+\]
+
+with \(D\), \(D'\) and \(D''\) at the Fermi level of \(T = 0\). The plain DOS \(D(\mu)\) in place of \(D_T\) leaves
+\(7/120\) instead of \(11/360\). `test_contour` checks \(D_T\) on discrete levels to \(10^{-6}\). It checks this
+remainder on a semicircular band to 2 %.
+
+The rule for \(kT\) follows from the decay of the chain error. At the Matsubara point \(\mu + i\pi kT\) the error of
+\(G\) falls as \(\exp(-\alpha)\), with
+
+\[
+\alpha = \frac{4\pi m\,kT}{W_\mathrm{eff}}, \qquad W_\mathrm{eff} = 2\sqrt{(E_+ - \mu)(\mu - E_-)}.
+\]
+
+Here \(E_-\) and \(E_+\) are the edges of the whole chain spectrum, not of the d band. The ringing of the energy with
+\(m\) scales with \(\alpha/\sinh\alpha\). It does not shrink until \(\alpha > 1\). For energy differences of 0.25 mRy
+per site choose \(\alpha \approx 4.5\):
+
+\[
+kT \approx \frac{4.5\,W_\mathrm{eff}}{4\pi m}.
+\]
+
+With \(W_\mathrm{eff} \approx 1.7\) Ry this gives about 9 mRy at 66 to 72 steps. The \(T^4\) remainder is then a few
+\(10^{-2}\) mRy per site. At 36 steps the rule asks for about 17 mRy. The \(T^4\) remainder is then too large. So the
+energy route `ed3` needs about 65 steps or more for energy differences at this accuracy.
 
 ## Reference methods
 

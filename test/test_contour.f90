@@ -109,10 +109,10 @@ contains
 
   !> Semicircular band, n(E) = (2/pi) sqrt(1 - E^2), filled with 0.3 electrons.  E(T) = int E f n dE at the mu(T) that keeps
   !> the count (Fermi contour); E_0 in closed form.  The error of E(T) is O(T^2); after sommerfeld_t0 it is O(T^4), so
-  !> halving kT divides it by about 16.
+  !> halving kT divides it by about 16. The remainder equals pi^4 kT^4 (11/360 D'' - 1/72 D'^2 / D) (manual: recursion).
   subroutine sommerfeld_semicircle()
     real(dp), parameter :: nel = 0.3_dp
-    real(dp) :: mu0, e0, kt, mu, lo, hi, nmu, et, dt, err0(2), err1(2), d0
+    real(dp) :: mu0, e0, kt, mu, lo, hi, nmu, et, dt, err0(2), err1(2), d0, d1, d2, c4
     complex(dp), allocatable :: z(:), w(:)
     integer :: np, nn, it, ikt
     lo = -1.0_dp; hi = 1.0_dp
@@ -122,6 +122,9 @@ contains
     end do
     e0 = -2.0_dp / (3.0_dp * pi) * (1.0_dp - mu0**2)**1.5_dp
     d0 = 2.0_dp / pi * sqrt(1.0_dp - mu0**2)
+    d1 = -2.0_dp / pi * mu0 / sqrt(1.0_dp - mu0**2); d2 = -2.0_dp / pi / (1.0_dp - mu0**2)**1.5_dp
+    ! exact T^4 remainder after the correction with D_T: pi^4 kT^4 (11/360 D'' - 1/72 D'^2 / D)
+    c4 = pi**4 * (11.0_dp / 360.0_dp * d2 - d1**2 / (72.0_dp * d0))
     do ikt = 1, 2
       kt = 0.04_dp / 2**ikt
       np = fermi_npole(kt); nn = fermi_nodes_count(np, 400, 64)
@@ -147,6 +150,8 @@ contains
     call check_close(err0(2), pi**2 / 6 * (0.01_dp)**2 * d0, 0.02_dp * abs(err0(2)), 'E(T) - E_0 = (pi^2/6) kT^2 D to 2 %')
     call check(abs(err1(2)) < 0.02_dp * abs(err0(2)), 'Sommerfeld-corrected energy 50x closer than E(T)')
     call check(abs(err1(2)) < abs(err1(1)) / 12.0_dp, 'corrected error falls by more than 12 when kT halves (O(T^4))')
+    print '(a,2es11.3)', '    T^4 remainder pi^4 kT^4 (11/360 D'''' - 1/72 D''^2/D) at kT 0.01, measured: ', c4 * 0.01_dp**4, err1(2)
+    call check_close(err1(2), c4 * 0.01_dp**4, 0.02_dp * abs(c4) * 0.01_dp**4, 'corrected error = exact T^4 remainder to 2 %')
   end subroutine sommerfeld_semicircle
 
   elemental complex(dp) function semi(zz)

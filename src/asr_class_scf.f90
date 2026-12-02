@@ -941,8 +941,10 @@ contains
           do pp_ = 1, ncomp
             do o = 1, norb(pcl(pp_))
               ll = lorbk(o, pcl(pp_))
-              ! causality at every node in the upper half plane: -Im G > 0 for a Herglotz function (manual/src/theory/energy_dependent.md, causality)
-              do j = 1, nq + 1
+              ! causality at every node in the upper half plane: -Im G > 0 for a Herglotz function (manual/src/theory/energy_dependent.md, causality).
+              ! Only the contour nodes 1..nq count: the DOS probe nq + 1 sits at E_F + i ed_eta, below the lowest Matsubara node when
+              ! kT > ed_eta / pi, and has no weight in the moments.
+              do j = 1, nq
                 if (aimag(zq(j)) <= 0.0_dp) cycle
                 nnode = nnode + 1
                 if (aimag(gz(j, o, pp_, gg)) >= 0.0_dp) npsd = npsd + 1
@@ -984,8 +986,9 @@ contains
             dm(pp_, gg, 2, ll) = dm(pp_, gg, 2, ll) + xd(2)
             qc(pp_, gg, ll) = qc(pp_, gg, ll) + xm(0) + 2.0_dp * oa(ll) * xm(1) + qa%p(ll) * xm(2)
             dosv(pp_, gg, ll) = dosv(pp_, gg, ll) + xd(0) + 2.0_dp * oa(ll) * xd(1) + qa%p(ll) * xd(2)
-            ! physics bound at every node: -Im of the block matrix (q0, q1; q1, q2) is positive semidefinite in the upper half plane
-            do j = 1, nq + 1
+            ! physics bound at every contour node (1..nq, not the DOS probe): -Im of the block matrix (q0, q1; q1, q2) is positive
+            ! semidefinite in the upper half plane
+            do j = 1, nq
               if (aimag(zq(j)) <= 0.0_dp) cycle
               q0z = gb(j, o, pp_, gg, 0) + 2.0_dp * oa(ll) * gb(j, o, pp_, gg, 1) + oa(ll)**2 * gb(j, o, pp_, gg, 2)
               a_ = -aimag(q0z); c_ = -aimag(gb(j, o, pp_, gg, 2))
