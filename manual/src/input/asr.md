@@ -27,9 +27,10 @@ there is no size to converge. The key `supercell` of earlier versions is read an
     a graph of half the conventional constant. The default 1.2 then covers only 0.6 of the conventional constant. Empty
     spheres on interstitial sites make this worse: the nearest bonds of an atom may all go to empty spheres. Example: fcc Pd
     with empty spheres on the octahedral sites, on the sc graph of \(a/2\). The Pd-Pd bond is 1.414 `alat` and lies outside
-    1.2. The recursion then had no Pd-Pd hopping, and its energy was off by 57 mRy per site. The run checks this. Every
-    atom must have another atom within `cluster_radius`. Otherwise `asr.out` carries a warning. Set `cluster_radius` to
-    1.2 times the conventional constant, here 2.4. k space does not use this range.
+    1.2. The recursion then had no Pd-Pd hopping. The run checks this. Every atom must have another atom within
+    `cluster_radius`. Otherwise `asr.out` carries a warning. Set `cluster_radius` to at least 1.2 times the conventional
+    constant, here 2.4. k space keeps \(S^\alpha\) within four average Wigner-Seitz radii instead. Compare the two only with
+    ranges that hold the same shells.
 
 ### Energy integration
 
