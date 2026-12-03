@@ -10,7 +10,7 @@ module asr_strconst
   use asr_harmonics, only: ylm_real, gaunt_table, lm_idx
   implicit none
   private
-  public :: avg_ws_radius, hardcore_alpha, standard_alpha, lattice_cluster, bare_s0_block, screened_cluster, nl_spd
+  public :: avg_ws_radius, hardcore_alpha, standard_alpha, sphere_alpha, lattice_cluster, bare_s0_block, screened_cluster, nl_spd
 
   integer, parameter :: nl_spd = 9
   integer, parameter :: orb_l(9) = [0, 1, 1, 1, 2, 2, 2, 2, 2]
@@ -37,6 +37,21 @@ contains
     real(dp) :: al(0:2)
     al = [0.3485_dp, 0.05303_dp, 0.010714_dp]
   end function standard_alpha
+
+  !> The standard set for a sphere of radius S = ratio w, in units of w^(2l+1):  alpha_l = alpha_l^std ratio^(2l+1).
+  !> The hard cores (sigma_l S) then follow the sphere, as Questaal's default HCR = 0.7 R per species.  ratio = 1 (equal
+  !> spheres) gives standard_alpha exactly.  A small empty sphere keeps alpha below its gamma (the common set does not:
+  !> fcc Pd with octahedral empty spheres, S_E = 0.63 w, puts the E p and d levels of the alpha representation 10 to 19 Ry above E_nu).
+  pure function sphere_alpha(ratio) result(al)
+    real(dp), intent(in) :: ratio
+    real(dp) :: al(0:2)
+    integer :: l
+    al = standard_alpha()
+    if (ratio == 1.0_dp) return
+    do l = 0, 2
+      al(l) = al(l) * ratio**(2 * l + 1)
+    end do
+  end function sphere_alpha
 
   !> Hard-sphere screening constants for sphere radius sigma*w:
   !>   alpha_l = sigma^(2l+1) / (2 (2l+1))   (s, p, d, f)
@@ -122,10 +137,12 @@ contains
 
   !> Screened S^alpha_{0R} for every cluster site R (blocks 9x9, blk(:,:,iR)),
   !> by solving (1 - S0 alpha) S^alpha = S0 on the finite cluster.
-  !> alpha(0:2) for s,p,d.  The row of the origin site is returned.
-  subroutine screened_cluster(vec, w, alpha, blk)
+  !> alpha(0:2) for s,p,d.  The row of the origin site is returned.  asite(0:2, i), if present, is the set of cluster site i
+  !> (spheres of different size: the hard core follows the sphere); it replaces alpha.
+  subroutine screened_cluster(vec, w, alpha, blk, asite)
     real(dp), intent(in) :: vec(:, :), w, alpha(0:2)
     real(dp), allocatable, intent(out) :: blk(:, :, :)
+    real(dp), intent(in), optional :: asite(0:, :)
     integer :: n, nn, i, j, a, b, info
     real(dp), allocatable :: s0(:, :), m(:, :), x(:, :)
     integer, allocatable :: ipiv(:)
@@ -141,11 +158,19 @@ contains
       end do
     end do
     do a = 1, 9; ad(a) = alpha(orb_l(a)); end do
+    if (present(asite)) then
+      if (size(asite, 2) /= n) error stop 'screened_cluster: asite needs one set per cluster site'
+    end if
     ! M = 1 - S0 alpha  (alpha diagonal => scale columns)
     m = -s0
-    do j = 1, n; do b = 1, 9
+    do j = 1, n
+      if (present(asite)) then
+        do a = 1, 9; ad(a) = asite(orb_l(a), j); end do
+      end if
+      do b = 1, 9
         m(:, 9 * (j - 1) + b) = m(:, 9 * (j - 1) + b) * ad(b)
-    end do; end do
+      end do
+    end do
     do i = 1, nn; m(i, i) = m(i, i) + 1.0_dp; end do
     ! rhs: columns of S0 belonging to the origin site (site 1)
     x = s0(:, 1:9)

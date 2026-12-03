@@ -30,7 +30,7 @@ module asr_input_lmto
     logical :: second_order = .false.   !! diagnostic: orthogonal H^(2) = E_nu + h - h o h with the recursion's density form;
                                         !! H^(2) depends on alpha: the recursion's H^(2) needs std_alpha as well
     real(dp) :: alpha_scale = 1.0_dp    !! diagnostic: screening constants times this factor
-    logical :: std_alpha = .false.      !! diagnostic: the recursion's standard_alpha() instead of the alpha of sigma
+    logical :: std_alpha = .false.      !! diagnostic: the recursion's set (standard, scaled to each sphere) instead of sigma's
     real(dp) :: emin = -1.0_dp, emax = 1.0_dp, dos_smear = 0.01_dp
     integer :: npoints = 801, dos_nk = 24
     real(dp) :: cell_vec(3, 3) = 0.0_dp                !! lattice = "cell": columns a1, a2, a3 (alat units)

@@ -83,6 +83,7 @@ min, mean, max and max/mean.  A max/mean well above 1 means some ranks wait for 
 | `ef_scan_center` | start \(E_F\) | Centre energy (Ry) for `ef_scan` |
 | `ef_scan_dump` | — | File: dump \(N(E)\) at the start potential, then stop |
 | `alpha_scale` | `1` | Multiply the screening constants by this factor |
+| `common_alpha` | `false` | Diagnostic: one standard set of screening constants on every sphere. The default scales the set to each sublattice's sphere ([Unequal spheres](../hamiltonian/tb_lmto_asa.html#unequal-spheres)); with equal spheres the two are the same |
 
 ### Constraints enforced by the reader
 

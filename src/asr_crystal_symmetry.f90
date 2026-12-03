@@ -140,11 +140,13 @@ contains
   !> Translation types of the basis sites: b and c share a type when the translation frac(c) - frac(b) maps every site onto a
   !> site, labels ignored.  The geometry seen from b and from c is then the same, so are the structure constants (equal spheres).
   !> A decoration cell holds many such sites (every site of a decorated bcc cell has the bcc geometry).  typ(b) in 1 .. ntyp,
-  !> numbered by their first site.
-  subroutine translation_types(s, typ, ntyp)
+  !> numbered by their first site.  akey(:, label), if present (the screening constants of each sublattice), must map too: the
+  !> translation must carry every site onto a site with the same key.  Equal keys give the types without akey.
+  subroutine translation_types(s, typ, ntyp, akey)
     type(structure_t), intent(in) :: s
     integer, allocatable, intent(out) :: typ(:)
     integer, intent(out) :: ntyp
+    real(dp), intent(in), optional :: akey(:, :)
     integer :: b, c, d, e
     logical :: ok, hit
     allocate (typ(s%nb)); typ = 0; ntyp = 0
@@ -157,7 +159,11 @@ contains
         do d = 1, s%nb
           hit = .false.
           do e = 1, s%nb
-            if (same_frac(s%frac(:, d) + s%frac(:, c) - s%frac(:, b), s%frac(:, e))) then; hit = .true.; exit; end if
+            if (same_frac(s%frac(:, d) + s%frac(:, c) - s%frac(:, b), s%frac(:, e))) then
+              hit = .true.
+              if (present(akey)) hit = all(akey(:, s%label(d)) == akey(:, s%label(e)))
+              exit
+            end if
           end do
           if (.not. hit) then; ok = .false.; exit; end if
         end do

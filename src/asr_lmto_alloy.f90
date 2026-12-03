@@ -82,33 +82,51 @@ contains
   !> On a structure with a basis, S depends on the site and not only on the bond vector (an hcp site has no inversion centre, so
   !> p and d mix on site, with opposite signs on the two sites).  So every type gets its own screened cluster of radius rinv (alat
   !> units, at least the longest bond of cg), centred on its first basis site.  Sites related by a pure translation have the same
-  !> geometry and share the table (one table for every site of a decorated cubic lattice).  Equal spheres of the average
-  !> Wigner-Seitz radius and one common alpha (s, p, d), as in build_lmto_alloy.  The block of a bond is the mean of the two
+  !> geometry and share the table (one table for every site of a decorated cubic lattice).  Bare structure constants in units of
+  !> the average Wigner-Seitz radius, and one common alpha (s, p, d) as in build_lmto_alloy, or one set per sublattice (alab).  The block of a bond is the mean of the two
   !> clusters that hold it,
   !>     block(k, t) = (S_t'(-v) + S_t(v)^T) / 2,   t' = type of btgt(k, b),   S_c(u) = S_{c + u, c} from the cluster of c,
   !> so that the reverse bond holds the transpose exactly.  With one basis site this is the formula of build_lmto_alloy, and the
   !> clusters of asr_crystal_graph are those of lattice_cluster: cubic blocks are bit-identical.  Slots that the type does not
   !> have are zero.  The graph site i has the table typ(cg%basis(i)) (build_augcls_operator, stype).
-  subroutine structure_blocks(s, cg, rinv, alpha, block, block0, typ)
+  !> alab(0:2, label), if present, is the screening set of each sublattice (unequal spheres, asr_strconst::sphere_alpha); it
+  !> replaces alpha, every cluster site gets the set of its sublattice, and two basis sites share a table only when the
+  !> translation also maps the sets.  Equal sets give exactly the blocks of the common alpha.
+  subroutine structure_blocks(s, cg, rinv, alpha, block, block0, typ, alab)
     type(structure_t), intent(in) :: s
     type(crystal_graph_t), intent(in) :: cg
     real(dp), intent(in) :: rinv, alpha(0:2)
     real(dp), allocatable, intent(out) :: block(:, :, :, :), block0(:, :, :)
     integer, allocatable, intent(out) :: typ(:)
+    real(dp), intent(in), optional :: alab(0:, :)
     type :: clu_t
       real(dp), allocatable :: vec(:, :), blk(:, :, :)
     end type clu_t
     type(clu_t), allocatable :: cl(:)
     real(dp) :: w, u(3)
-    integer :: b, k, t, tt, ia, ib, ntyp
-    integer, allocatable :: rep(:)
+    real(dp), allocatable :: asite(:, :)
+    integer :: b, k, t, tt, ia, ib, ntyp, i
+    integer, allocatable :: rep(:), cb(:)
     w = ws_radius(s)
-    call translation_types(s, typ, ntyp)
+    if (present(alab)) then
+      if (size(alab, 2) < s%nlabel) error stop 'structure_blocks: alab needs one set per sublattice'
+      call translation_types(s, typ, ntyp, akey=alab)
+    else
+      call translation_types(s, typ, ntyp)
+    end if
     allocate (cl(ntyp), rep(ntyp))
     do t = 1, ntyp
       rep(t) = findloc(typ, t, 1)
-      call structure_cluster(s, rep(t), rinv, cl(t)%vec)
-      call screened_cluster(cl(t)%vec, w, alpha, cl(t)%blk)
+      if (present(alab)) then
+        call structure_cluster(s, rep(t), rinv, cl(t)%vec, cb=cb)
+        allocate (asite(0:2, size(cb)))
+        do i = 1, size(cb); asite(:, i) = alab(0:2, s%label(cb(i))); end do
+        call screened_cluster(cl(t)%vec, w, alpha, cl(t)%blk, asite=asite)
+        deallocate (asite)
+      else
+        call structure_cluster(s, rep(t), rinv, cl(t)%vec)
+        call screened_cluster(cl(t)%vec, w, alpha, cl(t)%blk)
+      end if
     end do
     allocate (block(9, 9, cg%nslot, ntyp), block0(9, 9, ntyp)); block = 0.0_dp
     do t = 1, ntyp

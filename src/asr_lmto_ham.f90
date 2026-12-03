@@ -120,6 +120,9 @@ contains
       del = pp%sqrdel(l)**2
       oold = (pp%gamma(l) - pp%alpha_rep(l)) / ((pp%gamma(l) - pp%alpha_rep(l)) * (pp%enu(l) - pp%c(l)) - del)
       x = 1.0_dp + (pp%c(l) - pp%enu(l)) * (alpha_new(l) - pp%alpha_rep(l)) / del
+      ! x = 0: Delta^alpha = 0 and the new representation is singular (alpha_new - gamma = Delta / (E_nu - C)); it can only
+      ! happen for alpha_new > gamma with C below E_nu.  The sets of sphere_alpha stay below gamma on small spheres.
+      if (abs(x) < 1.0e-8_dp) error stop 'to_alpha: singular change of representation (Delta^alpha = 0)'
       q%c(l) = pp%enu(l) + (pp%c(l) - pp%enu(l)) * x
       q%sqrdel(l) = pp%sqrdel(l) * x
       del = q%sqrdel(l)**2

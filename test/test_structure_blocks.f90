@@ -15,7 +15,8 @@
 !>      unreduced operator is symmetric; the block kernel (asr_augblk) gives h x of asr_augcls with distinct site types.
 program test_structure_blocks
   use asr_kinds, only: dp
-  use asr_crystal, only: structure_t
+  use asr_crystal, only: structure_t, ws_radius
+  use asr_strconst, only: screened_cluster, sphere_alpha, standard_alpha
   use asr_prototypes, only: prototype_structure
   use asr_crystal_symmetry, only: symop_t, space_group, site_ops, is_monomial, orbital_matrix, orbital_groups, reduction_ops
   use asr_crystal_graph
@@ -52,6 +53,8 @@ program test_structure_blocks
   call g2_case('nias', 1.617_dp, 0.9_dp, 1)
   call g2_case('nias', 1.617_dp, 0.9_dp, 3)
   call g2_case('nias+2d', 1.617_dp, 0.9_dp, 5)
+  call sphere_sets('b2', 0.0_dp, 1.2_dp, 1.75_dp, [1.12_dp, 0.85_dp])
+  call sphere_sets('nias+2d', 1.617_dp, 1.0_dp, 1.5_dp, [1.10_dp, 1.04_dp, 0.80_dp])
   call report()
 contains
 
@@ -387,6 +390,74 @@ contains
     call check(maxval(eb) < 1.0e-14_dp, trim(tag)//': asr_augblk h x equals asr_augcls h x with distinct site types')
     call augcls_free(opr); call augcls_free(opu)
   end subroutine g2_case
+
+  !> Screening constants per sublattice (unequal spheres, sphere_alpha):
+  !>  * sphere_alpha(1) is the standard set exactly; otherwise alpha_l scales with ratio^(2l+1);
+  !>  * alab with one set on every sublattice gives the blocks and types of the common alpha bit for bit;
+  !>  * with different sets, sites of different sets get their own tables (B2: two types);
+  !>  * every bond is held twice, by the cluster of each end; with the sets assigned by sublattice the two agree to the
+  !>    truncation level, much better than when the centre's set is put on every site (the old common-set picture).
+  subroutine sphere_sets(name, ca, rcl, rinv, ratio)
+    character(len=*), intent(in) :: name
+    real(dp), intent(in) :: ca, rcl, rinv, ratio(:)
+    type(structure_t) :: s
+    type(symop_t), allocatable :: ops(:)
+    type(crystal_graph_t) :: cg
+    real(dp), allocatable :: b1(:, :, :, :), b10(:, :, :), b2(:, :, :, :), b20(:, :, :), alab(:, :)
+    integer, allocatable :: t1(:), t2(:)
+    real(dp) :: al(0:2), err, ok_mis, bad_mis
+    integer :: l, k
+    al = sphere_alpha(1.0_dp)
+    call check(all(al == standard_alpha()), name//': sphere_alpha(1) is the standard set exactly')
+    al = sphere_alpha(0.8_dp) / standard_alpha(); err = 0.0_dp
+    do l = 0, 2; err = max(err, abs(al(l) - 0.8_dp**(2 * l + 1))); end do
+    call check(err < 1.0e-14_dp, name//': sphere_alpha scales alpha_l with ratio^(2l+1)')
+    call proto(name, ca, s, ops)
+    call check(size(ratio) == s%nlabel, name//': one sphere ratio per sublattice')
+    call graph(s, ops, rcl, 1, cg)
+    call structure_blocks(s, cg, rinv, alpha, b1, b10, t1)
+    alab = spread(alpha, 2, s%nlabel)
+    call structure_blocks(s, cg, rinv, alpha, b2, b20, t2, alab=alab)
+    call check(all(t1 == t2) .and. all(b1 == b2) .and. all(b10 == b20), name//': equal sets per sublattice = the common alpha, bit for bit')
+    deallocate (alab); allocate (alab(0:2, s%nlabel))
+    do k = 1, s%nlabel; alab(:, k) = sphere_alpha(ratio(k)); end do
+    call structure_blocks(s, cg, rinv, alpha, b2, b20, t2, alab=alab)
+    call check(maxval(t2) >= s%nlabel, name//': sites of different sets have their own tables')
+    if (name == 'b2') call check(maxval(t1) == 1 .and. maxval(t2) == 2, name//': one table with the common set, two with sets per sphere')
+    call bond_mismatch(s, rinv, alab, .true., ok_mis)
+    call bond_mismatch(s, rinv, alab, .false., bad_mis)
+    print '(2x,a,a,2es10.2)', name, ': nearest-bond mismatch of the two cluster estimates, sets by sublattice / centre set: ', &
+      ok_mis, bad_mis
+    call check(ok_mis < 0.2_dp * bad_mis, name//': the two estimates of a bond agree when every site carries its own set')
+  end subroutine sphere_sets
+
+  !> max |S_b(u)^T - S_c(-u)| / max |S_b(u)| for the nearest bond u from basis site 1 to a site c of another sublattice: the
+  !> bond from the screened cluster of each end.  bylabel: each cluster site gets the set of its sublattice; otherwise every
+  !> site gets the set of the cluster's centre.
+  subroutine bond_mismatch(s, rinv, alab, bylabel, mis)
+    type(structure_t), intent(in) :: s
+    real(dp), intent(in) :: rinv, alab(0:, :)
+    logical, intent(in) :: bylabel
+    real(dp), intent(out) :: mis
+    real(dp), allocatable :: v1(:, :), v2(:, :), k1(:, :, :), k2(:, :, :), a1(:, :), a2(:, :)
+    integer, allocatable :: c1(:), c2(:)
+    integer :: i, j, c
+    call structure_cluster(s, 1, rinv, v1, cb=c1)
+    j = findloc([(s%label(c1(i)) /= s%label(1), i=1, size(c1))], .true., 1)
+    c = c1(j)
+    call structure_cluster(s, c, rinv, v2, cb=c2)
+    allocate (a1(0:2, size(c1)), a2(0:2, size(c2)))
+    do i = 1, size(c1); a1(:, i) = merge(alab(:, s%label(c1(i))), alab(:, s%label(1)), bylabel); end do
+    do i = 1, size(c2); a2(:, i) = merge(alab(:, s%label(c2(i))), alab(:, s%label(c)), bylabel); end do
+    call screened_cluster(v1, ws_radius(s), alpha, k1, asite=a1)
+    call screened_cluster(v2, ws_radius(s), alpha, k2, asite=a2)
+    i = 0
+    do i = 1, size(v2, 2)
+      if (all(abs(v2(:, i) + v1(:, j)) < 1.0e-9_dp)) exit
+    end do
+    if (i > size(v2, 2)) error stop 'bond_mismatch: reverse bond not found'
+    mis = maxval(abs(transpose(k1(:, :, j)) - k2(:, :, i))) / maxval(abs(k1(:, :, j)))
+  end subroutine bond_mismatch
 
   !> Relative difference of h x from asr_augblk (a block of three complex vectors) and from asr_augcls (one vector at a time).
   subroutine block_kernel(op, e)

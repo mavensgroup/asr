@@ -45,13 +45,15 @@ contains
 
   !> Operator parameters of `mdl` for the central species `central`: c = g_s, d = D_c^1/2, o = e = 0, so that augcls_hp_c is h'.
   !> pp(1:nsp) are the gamma-representation parameters, alpha the screening.
-  subroutine ed3_setup(mdl, pp, alpha, central, ed)
+  subroutine ed3_setup(mdl, pp, alpha, central, ed, alsp)
     type(class_alloy_t), intent(inout) :: mdl
     type(potpar_t), intent(in) :: pp(:)
     real(dp), intent(in) :: alpha(0:2)
     integer, intent(in) :: central
     type(ed3_t), intent(out) :: ed
+    real(dp), intent(in), optional :: alsp(0:, :)   !! screening set of each species (its sublattice); replaces alpha
     type(potpar_t), allocatable :: q(:)
+    real(dp), allocatable :: al(:, :)
     real(dp) :: o(0:2), dc, ds
     integer :: ns, s, i, ll
     ns = size(pp)
@@ -60,13 +62,20 @@ contains
     allocate (ed%dc(9), ed%del(9, ns), ed%enu(9, ns), ed%o(9, ns), ed%p(9, ns), ed%g(9, ns))
     if (allocated(mdl%c)) deallocate (mdl%c, mdl%d, mdl%o, mdl%e)
     allocate (mdl%c(9, ns), mdl%d(9, ns), mdl%o(9, ns), mdl%e(9, ns))
-    do s = 1, ns; q(s) = to_alpha(pp(s), alpha); end do
+    allocate (al(0:2, ns))
+    if (present(alsp)) then
+      if (size(alsp, 2) /= ns) error stop 'ed3_setup: alsp needs one set per species'
+      al = alsp(0:2, :)
+    else
+      al = spread(alpha, 2, ns)
+    end if
+    do s = 1, ns; q(s) = to_alpha(pp(s), al(:, s)); end do
     do i = 1, 9
       ll = orb_l(i)
       dc = q(central)%sqrdel(ll)**2
       ed%dc(i) = dc
       do s = 1, ns
-        o = o_alpha(q(s), alpha)
+        o = o_alpha(q(s), al(:, s))
         ds = q(s)%sqrdel(ll)**2
         ed%del(i, s) = ds; ed%enu(i, s) = q(s)%enu(ll); ed%o(i, s) = o(ll); ed%p(i, s) = q(s)%p(ll)
         ed%g(i, s) = dc / ds * (q(s)%c(ll) - q(s)%enu(ll))

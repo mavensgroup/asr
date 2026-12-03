@@ -6,8 +6,9 @@
 !> Every component of sublattice kappa has the radius S_kappa (inp%srad; default: equal spheres of the average WS radius w).  The
 !> radial mesh of a component ends at its S_kappa.  The potential parameters and the sphere Hartree term (2 q / S_kappa) are
 !> therefore those of its own sphere.  w stays the length scale of the structure constants and of the parameters
-!> ((S/w)^(2l+1)).  The screening constants are one set for all sites (standard_alpha, in units of w), as in k space with
-!> std_alpha.
+!> ((S/w)^(2l+1)).  The screening constants follow the sphere of each sublattice: the standard set scaled to S_kappa,
+!> alpha_l (S_kappa / w)^(2l+1) (asr_strconst::sphere_alpha; equal spheres: the standard set itself), as in k space with
+!> std_alpha.  common_alpha = true (diagnostic) keeps one standard set on every sphere.
 !> Per iteration:  component potentials -> potential parameters -> for every sublattice one class operator with the origin on
 !> that sublattice; for every component p of it the start site is frozen to p and the operator re-parametrised with p's Delta
 !> (asr_edc_setup) -> G_p(z) on the Fermi contour, one start orbital per orbital group of the site (cubic: s, p_z, t2g, e_g)
@@ -57,7 +58,7 @@ module asr_class_scf
   use asr_hubbard, only: hubbard_l, hubbard_potential, hubbard_energy, hubbard_shift
   use asr_lmto_ham, only: potpar_t, to_alpha, o_alpha
   use asr_asa, only: asa_class_t, asa_input_t, asa_class_result_t, atomic_start
-  use asr_strconst, only: standard_alpha
+  use asr_strconst, only: standard_alpha, sphere_alpha
   use asr_kinds, only: i8
   use asr_runstats
   use asr_augspace, only: graph_t, graph_distances
@@ -109,6 +110,7 @@ module asr_class_scf
     character(len=8) :: ed_tail = 'hull'                !! asr_chain%ed_tail; 'bp' is not safe on complex chains
     character(len=8) :: route = 'edc'                   !! 'edc' (H^(2), asr_edc) or 'ed3' (full generalised ASA problem, asr_ed3)
     real(dp) :: alpha_scale = 1.0_dp                    !! diagnostic: screening constants = alpha_scale * standard_alpha()
+    logical :: common_alpha = .false.                   !! diagnostic: one standard set on every sphere, whatever its radius
     integer :: eblock = 0                               !! contour energies per chain block (asr_augblk); 0 (default): one energy per chain, real kernels
     real(dp) :: ef_linear_max = 0.0_dp                  !! E_F steps up to this size (Ry) are first order, without a new contour; 0: off
     integer :: ef_scan = 0                             !! diagnostic: N(E) on 2 ef_scan + 1 energies at the start potential, then stop
@@ -127,6 +129,7 @@ module asr_class_scf
   type :: class_scf_result_t
     integer :: ncomp = 0, nspin = 1, iter = 0
     integer, allocatable :: comp_cls(:), comp_spec(:), nodes(:)
+    real(dp), allocatable :: alpha_sub(:, :)            !! (0:2, sublattice) screening constants, units of w^(2l+1)
     real(dp), allocatable :: comp_w(:), comp_x(:)       !! weight per site f_kappa x; concentration on the sublattice x
     type(asa_class_result_t), allocatable :: comp(:)
     real(dp) :: ef = 0.0_dp, dv = 0.0_dp, moment_site = 0.0_dp, etot = 0.0_dp   !! etot: total energy per site (Ry)
@@ -251,7 +254,7 @@ contains
     real(dp), allocatable :: worbk(:, :), dgo(:, :, :)          !! their weights (orbital group sizes); orbital matrices
     logical, allocatable :: mono(:)
     real(dp), allocatable :: y(:, :, :, :, :, :), enu(:, :, :), mom(:, :, :, :), dosef(:, :, :), w(:), xp(:), phimad(:, :), qbar(:)
-    real(dp), allocatable :: sfrac(:)
+    real(dp), allocatable :: sfrac(:), alk(:, :), alc(:, :)
     integer :: ksro
     complex(dp), allocatable :: dmp_a(:, :, :, :, :), dmp_b(:, :, :, :, :)   ! ef_scan_dump: chain coefficients (level, node, orb, comp, spin)
     integer, allocatable :: dmp_m(:, :, :, :)
@@ -308,6 +311,18 @@ contains
     call space_group(st, sops)
     avw = ws_radius(st) * inp%alat
     alpha = standard_alpha() * inp%alpha_scale
+    ! screening constants per sublattice: the standard set scaled to the sphere, alpha_l (S_kappa / w)^(2l+1) (sphere_alpha).
+    ! Equal spheres: the common set exactly.  Every component of a sublattice shares its set (S^alpha cannot depend on the
+    ! configuration).  alc = the set of each component.
+    allocate (alk(0:2, ncls))
+    do kap = 1, ncls
+      alk(:, kap) = alpha
+      if (allocated(inp%srad) .and. .not. inp%common_alpha) then
+        if (size(inp%srad) /= ncls) error stop 'class_scf: srad needs one sphere radius per sublattice'
+        alk(:, kap) = sphere_alpha(inp%srad(kap) / avw) * inp%alpha_scale
+      end if
+    end do
+    res%alpha_sub = alk
     ksro = 0
     if (inp%sro) then
       do kap = 1, ncls
@@ -334,6 +349,7 @@ contains
         w(p) = sfrac(kap) * inp%conc(k, kap)
       end do
     end do
+    alc = alk(:, pcl)
     nelec = sum([(w(p) * real(inp%spec(psp(p))%nval, dp), p=1, ncomp)])
     allocate (ucur(ncomp), uout(ncomp), vfl(ncomp), dqv(ncomp)); ucur = 0.0_dp; uout = 0.0_dp; vfl = 0.0_dp
     uload = .false.                                    ! u read from start_potential; otherwise u starts at zero
@@ -397,7 +413,7 @@ contains
       call crystal_graph(st, sops, inp%rcl, ngen, sgr(kap)%cg, smsg, start=b0, rmin=rmin)
       if (len(smsg) > 0) error stop smsg
     end do
-    call structure_blocks(st, sgr(1)%cg, max(inp%rcl, inp%rinv), alpha, mdl%block, mdl%block0, styp)
+    call structure_blocks(st, sgr(1)%cg, max(inp%rcl, inp%rinv), alpha, mdl%block, mdl%block0, styp, alab=alk)
     ! range check: every atom must have another atom within the kept range.  cluster_radius is in units of the graph constant
     ! alat, which is a / period on a decorated graph; there the default can miss the atom-atom bonds (manual, input/asr).
     block
@@ -410,7 +426,7 @@ contains
         ' alat misses the nearest atom-atom bond (', res%atom_nn, ' alat): raise cluster_radius (manual, input/asr)'
     end block
     allocate (mdl%c(9, ncomp), mdl%d(9, ncomp), mdl%o(9, ncomp), mdl%e(9, ncomp))
-    call edc_setup(mdl, pps(:, 1), alpha, 1, ed)
+    call edc_setup(mdl, pps(:, 1), alpha, 1, ed, alsp=alc)
     allocate (cop(ncls), res%nodes(ncls), zsh(ncls, ncls)); zsh = 0
     allocate (norb(ncls), iorbk(9, ncls), lorbk(9, ncls), worbk(9, ncls)); iorbk = 0; lorbk = 0; worbk = 0.0_dp
     do kap = 1, ncls
@@ -1002,7 +1018,7 @@ contains
       qc = 0.0_dp
       do gg = 1, nsp
         do pp_ = 1, ncomp
-          qa = to_alpha(pps(pp_, gg), alpha); oa = o_alpha(qa, alpha)
+          qa = to_alpha(pps(pp_, gg), alc(:, pp_)); oa = o_alpha(qa, alc(:, pp_))
           do o = 1, norb(pcl(pp_))
             ll = lorbk(o, pcl(pp_))
             xm = 0.0_dp
@@ -1147,9 +1163,9 @@ contains
       do gg = 1, nsp
         do pp_ = 1, ncomp
           if (ed3) then
-            call ed3_setup(mdl, pps(:, gg), alpha, pp_, e3(pp_, gg))
+            call ed3_setup(mdl, pps(:, gg), alpha, pp_, e3(pp_, gg), alsp=alc)
           else
-            call edc_setup(mdl, pps(:, gg), alpha, pp_, es(pp_, gg))
+            call edc_setup(mdl, pps(:, gg), alpha, pp_, es(pp_, gg), alsp=alc)
           end if
           ms(pp_, gg) = mdl
         end do
@@ -1348,7 +1364,7 @@ contains
       dtol = ed_depth_tol; ed_depth_tol = 0.0_dp      ! full depth: U is a small difference of large numbers (route ed3 adapts)
       allocate (par(ncomp, nsp), xl(nlam), wl(nlam), db(ncomp), tab(0), zb(nba + nbv), wb(nba + nbv))
       do gg = 1, nsp
-        do c = 1, ncomp; par(c, gg) = epi_species(pps(c, gg), alpha); end do
+        do c = 1, ncomp; par(c, gg) = epi_species(pps(c, gg), alc(:, c)); end do
       end do
       call gauss_legendre(nlam, xl, wl)
       xl = 0.5_dp * (1.0_dp + xl); wl = 0.5_dp * wl
@@ -1842,7 +1858,7 @@ contains
       end do
       do gg = 1, nsp
         do pp_ = 1, ncomp
-          call edc_setup(mdl, pps(:, gg), alpha, pp_, es(pp_, gg)); ms(pp_, gg) = mdl
+          call edc_setup(mdl, pps(:, gg), alpha, pp_, es(pp_, gg), alsp=alc); ms(pp_, gg) = mdl
         end do
         do oc_ = 1, noc
           uo = oc_orig(oc_); pp_ = oc_comp(oc_); kp = orig_sub(uo)

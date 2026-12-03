@@ -7,8 +7,8 @@
 !>      sublattice reaches every one of its sites (with its multiplicity) and the k-space cell; [[site]] radius; sphere_ratio and
 !>      radius exclude each other; the potential parameters of a sphere scale with (S/w)^(2l+1) at fixed S.
 !>  (E) the sphere volumes must fill the cell to 0.1 %; accepted radii are scaled to fill it exactly, the others are rejected.
-!>  (C) screening constants with unequal spheres: k space with std_alpha has the recursion's one standard set on every class,
-!>      whatever its radius (the recursion = k space cross-check); the default hard-core set follows the sphere, (S/w)^(2l+1).
+!>  (C) screening constants with unequal spheres: k space with std_alpha has the recursion's set, the standard set scaled to
+!>      each sphere (the recursion = k space cross-check); the default hard-core set follows the sphere too; both (S/w)^(2l+1).
 !>  (P) the NiAs prototype with and without its optional interstitial sites 2d: sites, positions and neighbours, the default
 !>      unchanged; inputs with empty spheres on 2d (by label, by positions, k space); a sublattice with zero charge leaves the
 !>      Madelung potentials of the others unchanged (exact: the Ewald pairs do not depend on other sites).
@@ -16,7 +16,7 @@ program test_empty_spheres
   use asr_kinds, only: dp, pi
   use asr_driver, only: run_input_t, read_run_input, class_species
   use asr_asa, only: asa_input_t, atomic_start, class_alpha
-  use asr_strconst, only: standard_alpha
+  use asr_strconst, only: standard_alpha, sphere_alpha
   use asr_atom, only: shell_t
   use asr_radial, only: radmesh_t, make_radmesh, c_ry, c_nonrel
   use asr_potpar, only: potpar_l_t, potpar_at_enu, band_window, clamp_enu
@@ -342,9 +342,16 @@ contains
     do ic = 1, 3; ai%cls(ic)%sws = ratio(ic) * w; end do
     ai%std_alpha = .true.; ai%alpha_scale = 1.0_dp
     do ic = 1, 3; al(:, ic) = class_alpha(ai, ic, w); end do
-    call check(all(al == spread(standard_alpha(), 2, 3)), '(C) std_alpha: the standard set on every class, whatever its radius')
+    call check(all(al(:, 2) == standard_alpha()), '(C) std_alpha: the standard set on a sphere of radius w')
+    err = 0.0_dp
+    do ic = 1, 3
+      do l = 0, 2
+        err = max(err, abs(al(l, ic) / al(l, 2) - ratio(ic)**(2 * l + 1)))
+      end do
+    end do
+    call check(err < 1.0e-14_dp, '(C) std_alpha: the standard set scaled to each sphere, (S/w)^(2l+1)')
     ai%alpha_scale = 1.1_dp
-    call check(all(class_alpha(ai, 3, w) == 1.1_dp * standard_alpha()), '(C) std_alpha with alpha_scale')
+    call check(all(class_alpha(ai, 3, w) == 1.1_dp * sphere_alpha(ratio(3))), '(C) std_alpha with alpha_scale')
     ai%std_alpha = .false.; ai%alpha_scale = 1.0_dp; ai%sigma = 0.7_dp
     do ic = 1, 3; al(:, ic) = class_alpha(ai, ic, w); end do
     err = 0.0_dp

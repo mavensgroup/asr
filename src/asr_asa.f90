@@ -20,7 +20,7 @@ module asr_asa
   use asr_ewald, only: madelung_phi
   use asr_mixing, only: anderson_t, anderson_init, anderson_step
   use asr_tetra, only: tetra_weights, tetra_fermi
-  use asr_strconst, only: standard_alpha
+  use asr_strconst, only: sphere_alpha
   use asr_runstats
   implicit none
   private
@@ -44,7 +44,7 @@ module asr_asa
     character(len=8) :: xc = 'vbh'
     real(dp) :: sigma = 0.7_dp              !! hard-core screening
     real(dp) :: alpha_scale = 1.0_dp        !! diagnostic: screening constants times this factor
-    logical :: std_alpha = .false.          !! diagnostic: the recursion's standard_alpha() instead of the hard-core alpha of sigma
+    logical :: std_alpha = .false.          !! diagnostic: the recursion's set (standard, scaled to each sphere) instead of sigma's
     integer :: nspin = 1
     integer :: nk = 12
     character(len=8) :: bz = 'tetra'        !! BZ integration: 'tetra' (linear tetrahedra) | 'gauss'
@@ -104,7 +104,8 @@ contains
 
   !> Screening constants (s, p, d) of class ic in units of w^(2l+1), w = avw the average WS radius (Bohr), times alpha_scale.
   !> Default: hard spheres of radius sigma S_ic, alpha_l = (sigma S_ic / w)^(2l+1) / (2 (2l+1)) (alpha_from_sigma).  This set
-  !> follows the sphere of the class.  std_alpha: the recursion's one standard set for every class, whatever its radius.  With
+  !> follows the sphere of the class.  std_alpha: the recursion's set, the standard set scaled to the sphere of the class,
+  !> standard_alpha (S_ic / w)^(2l+1) (asr_strconst::sphere_alpha; equal spheres: the standard set).  With
   !> second_order it gives the H^(2) of route edc, also for unequal spheres.  The full ASA problem (second_order = false) does
   !> not depend on the choice, apart from the cluster truncation of S^alpha (manual, TB-LMTO-ASA, unequal spheres).
   pure function class_alpha(inp, ic, avw) result(al)
@@ -113,7 +114,7 @@ contains
     real(dp), intent(in) :: avw
     real(dp) :: al(0:2)
     if (inp%std_alpha) then
-      al = inp%alpha_scale * standard_alpha()
+      al = inp%alpha_scale * sphere_alpha(inp%cls(ic)%sws / avw)
     else
       al = inp%alpha_scale * alpha_from_sigma(inp%sigma, inp%cls(ic)%sws / avw)
     end if

@@ -38,13 +38,15 @@ contains
   !> Species parameters of `mdl` (9 orbitals, nsp global species; classes, concentrations and blocks already present) for the
   !> central species `central` from the gamma-representation parameters pp(1:nsp) and the screening alpha.  mdl%e = 0: the E_nu
   !> term is applied separately (complex, per energy).
-  subroutine edc_setup(mdl, pp, alpha, central, ed)
+  subroutine edc_setup(mdl, pp, alpha, central, ed, alsp)
     type(class_alloy_t), intent(inout) :: mdl
     type(potpar_t), intent(in) :: pp(:)
     real(dp), intent(in) :: alpha(0:2)
     integer, intent(in) :: central
     type(edn_t), intent(out) :: ed
+    real(dp), intent(in), optional :: alsp(0:, :)   !! screening set of each species (its sublattice); replaces alpha
     type(potpar_t), allocatable :: q(:)
+    real(dp), allocatable :: al(:, :)
     real(dp) :: o(0:2), dc, ds
     integer :: ns, s, i, ll
     ns = size(pp)
@@ -53,13 +55,20 @@ contains
     allocate (ed%dc(9), ed%del(9, ns), ed%enu(9, ns))
     if (allocated(mdl%c)) deallocate (mdl%c, mdl%d, mdl%o, mdl%e)
     allocate (mdl%c(9, ns), mdl%d(9, ns), mdl%o(9, ns), mdl%e(9, ns))
-    do s = 1, ns; q(s) = to_alpha(pp(s), alpha); end do
+    allocate (al(0:2, ns))
+    if (present(alsp)) then
+      if (size(alsp, 2) /= ns) error stop 'edc_setup: alsp needs one set per species'
+      al = alsp(0:2, :)
+    else
+      al = spread(alpha, 2, ns)
+    end if
+    do s = 1, ns; q(s) = to_alpha(pp(s), al(:, s)); end do
     do i = 1, 9
       ll = orb_l(i)
       dc = q(central)%sqrdel(ll)**2
       ed%dc(i) = dc
       do s = 1, ns
-        o = o_alpha(q(s), alpha)
+        o = o_alpha(q(s), al(:, s))
         ds = q(s)%sqrdel(ll)**2
         mdl%c(i, s) = dc / ds * (q(s)%c(ll) - q(s)%enu(ll))
         mdl%d(i, s) = abs(q(central)%sqrdel(ll))

@@ -73,25 +73,32 @@ scale \(w\) of \(K\), \(J\), \(S^0\) and \(\alpha\) stays the average Wigner-Sei
 parameters at its own radius \(S_R\). Its \(\gamma_{Rl}\) and \(\Delta_{Rl}\) therefore carry the factor
 \((S_R/w)^{2l+1}\). Its \(C\) and \(p\) carry no such factor (`test_empty_spheres` checks this scaling).
 
-The two methods choose the screening constants differently:
+Both methods scale the screening constants with the sphere:
 
 | | screening constants of site \(R\) | with unequal spheres |
 |---|---|---|
-| `method = "asr"` (both routes) | the standard set, one for every site | the same on every site |
+| `method = "asr"` (both routes) | the standard set times \((S_R/w)^{2l+1}\) | one set per sublattice |
 | `kspace`, default | hard spheres of radius `sigma` \(\times S_R\) | scale with \((S_R/w)^{2l+1}\) |
-| `kspace`, `std_alpha = true` | the standard set, one for every site | the same on every site |
+| `kspace`, `std_alpha = true` | the standard set times \((S_R/w)^{2l+1}\) | the recursion's sets |
 
-With equal spheres every row is one set for all sites. The full ASA problem of `kspace` (without `second_order`) does
-not depend on \(\alpha\), apart from the truncation of \(S^\alpha\) on its cluster. \(H^{(2)}\) depends on \(\alpha\) at
-third order. The recursion and `kspace` with `second_order = true` and `std_alpha = true` therefore solve the same
-Hamiltonian for unequal spheres too. This pair is the cross-check of an ordered structure with empty spheres.
+With equal spheres every row is one set for all sites, and the first row is the standard set itself. The full ASA
+problem of `kspace` (without `second_order`) does not depend on \(\alpha\), apart from the truncation of \(S^\alpha\)
+on its cluster. \(H^{(2)}\) depends on \(\alpha\) at third order. The recursion and `kspace` with
+`second_order = true` and `std_alpha = true` therefore solve the same Hamiltonian for unequal spheres too. This pair is
+the cross-check of an ordered structure with empty spheres.
 
-!!! note "Small spheres and the standard set"
-    The standard set is fixed in units of \(w\). Inside a small sphere it is large next to the sphere's own
-    \(\gamma\propto(S_R/w)^{2l+1}\). An empty sphere with \(S_R=0.75\,w\) sees a d constant 4.2 times larger than an
-    equal sphere does. The overlap \(o^\alpha\) is the small parameter of \(H^{(2)}\). It grows with \(\gamma-\alpha\).
-    The third-order error of \(H^{(2)}\) is therefore larger in small spheres. A set scaled with \((S_R/w)^{2l+1}\) per
-    site would keep the equal-sphere relation in every sphere. It is not implemented.
+All components of one sublattice share its set. \(S^\alpha\) then does not depend on the configuration, as the
+augmented space requires. Two sites share a table of structure constants only when a translation maps the sets too.
+
+!!! note "Why the set follows the sphere"
+    The standard set is fixed in units of the sphere radius. Its hard cores are about 0.7 of the radius
+    (0.697, 0.683, 0.640 for s, p, d). One fixed set in units of \(w\) puts the hard core of a small sphere outside
+    the sphere. Take fcc Pd with empty spheres in the octahedral holes, \(S_E = 0.63\,w\). There the fixed set lies
+    above the empty sphere's own \(\gamma\) in s, p and d. The E levels of the \(\alpha\) representation then sit 10
+    to 19 Ry above \(E_\nu\) in p and d. The chains must resolve this wider spectrum, and \(S^\alpha\) decays
+    more slowly. Scaled with \((S_R/w)^{2l+1}\), the set keeps the equal-sphere relation in every sphere. This is also
+    Questaal's default: hard cores of 0.7 times each sphere's own radius. `common_alpha = true` (section `[asr]`) restores
+    the fixed set for comparison.
 
 ## The Hamiltonian
 

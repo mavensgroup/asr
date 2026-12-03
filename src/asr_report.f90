@@ -182,6 +182,7 @@ module asr_report
     character(len=16), allocatable :: subname(:)
     real(dp) :: s_range = 1.2_dp, inv_radius = 1.2_dp
     real(dp) :: alpha(0:2) = 0.0_dp
+    real(dp), allocatable :: alpha_sub(:, :)      !! (0:2, sublattice): screening constants scaled to each sphere
     real(dp) :: alpha_scale = 1.0_dp
     character(len=16) :: terminator = 'hull'
     real(dp) :: depth_tol = 1.0e-5_dp
@@ -537,8 +538,23 @@ contains
       write (line, '(a,a,a,a,a)') ' S^alpha            : kept range ', trim(ftoa(r%s_range, 3)), ' alat, inversion radius ', &
         trim(ftoa(r%inv_radius, 3)), ' alat'
       call wline(u, line)
-      write (line, '(a,f8.5,a,f8.5,a,f8.5)') ' screening alpha    : s', r%alpha(0), '   p', r%alpha(1), '   d', r%alpha(2)
-      call wline(u, line)
+      if (allocated(r%alpha_sub) .and. allocated(r%subname)) then
+        if (any(r%alpha_sub /= spread(r%alpha_sub(:, 1), 2, size(r%alpha_sub, 2)))) then
+          call wline(u, ' screening alpha    : the standard set scaled to each sphere, (S / w)^(2l+1)')
+          do i = 1, size(r%alpha_sub, 2)
+            write (line, '(a,a,a,f8.5,a,f8.5,a,f8.5)') '   ', lj(r%subname(i), 16), ' s', r%alpha_sub(0, i), '   p', &
+              r%alpha_sub(1, i), '   d', r%alpha_sub(2, i)
+            call wline(u, line)
+          end do
+        else
+          write (line, '(a,f8.5,a,f8.5,a,f8.5)') ' screening alpha    : s', r%alpha_sub(0, 1), '   p', r%alpha_sub(1, 1), &
+            '   d', r%alpha_sub(2, 1)
+          call wline(u, line)
+        end if
+      else
+        write (line, '(a,f8.5,a,f8.5,a,f8.5)') ' screening alpha    : s', r%alpha(0), '   p', r%alpha(1), '   d', r%alpha(2)
+        call wline(u, line)
+      end if
       write (line, '(a,a,a,a,a)') ' terminator         : ', trim(r%terminator), ';  depth tolerance ', trim(esf(r%depth_tol, 1)), &
         ' (relative)'
       call wline(u, line)

@@ -36,6 +36,8 @@
 !>                  ef_scan, ef_scan_step, ef_scan_center, ef_scan_dump (diagnostic: N(E) at the start potential, then stop),
 !>                  route = "edc" (default: H^(2), asr_edc) | "ed3" (full generalised ASA problem, asr_ed3),
 !>                  alpha_scale (diagnostic: screening constants times this factor; default 1),
+!>                  common_alpha (diagnostic: one standard screening set on every sphere instead of the set scaled to each
+!>                  sublattice's sphere; equal spheres: no difference),
 !>                  energy_block (contour energies per chain block, capped by memory; default 0 = one energy per chain with the
 !>                  real kernels; 8 was 1.35x faster for CoCrFeNi at about 6x the memory; the 1e-4 block difference in B2 ed3 is
 !>                  rounding scatter inside the length error of the chain; the chains of [epi] use
@@ -50,7 +52,8 @@
 !>   [kspace]       (method = "kspace") nk, bz = "tetra"|"gauss", smear, sigma, trace, dos_nk, sphere_ratio (r_A / r_B of a B2
 !>                  structure; default 1 = equal spheres; the older form of radius on the two sublattices, which it excludes),
 !>                  alpha_scale (diagnostic: screening constants times this factor),
-!>                  std_alpha (diagnostic: the recursion's standard alpha instead of the hard-core alpha of sigma),
+!>                  std_alpha (diagnostic: the recursion's alpha, the standard set scaled to each sphere, instead of the
+!>                  hard-core alpha of sigma),
 !>                  second_order (diagnostic, default false: the orthogonal second-order
 !>                  H^(2) = E_nu + h - h o h of the recursion route, no h p h overlap, density M0 phi^2 + 2 M1 phi phidot +
 !>                  M2 (phidot^2 + phi phiddot), so the sphere charge is M0 as in the recursion.  H^(2) depends on the
@@ -482,7 +485,8 @@ contains
     call check_keys(child, ['levels          ', 'recursion_steps ', 'rank            ', 'supercell       ', 'flip_radius     ', &
                             'contour_points  ', 'cluster_radius  ', 'inversion_radius', 'ed_terminator   ', 'fermi_kt        ', &
                             'fermi_poles     ', 'depth_tol       ', 'ef_scan         ', 'ef_scan_step    ', 'ef_scan_center  ', &
-                            'ef_scan_dump    ', 'route           ', 'alpha_scale     ', 'energy_block    ', 'ef_linear_max   '], &
+                            'ef_scan_dump    ', 'route           ', 'alpha_scale     ', 'energy_block    ', 'ef_linear_max   ', &
+                            'common_alpha    '], &
                    '[asr]', msg)
     if (len(msg) > 0) return
     call get_value(child, 'levels', inp%ci%nlevels, 4)
@@ -494,6 +498,7 @@ contains
     call get_value(child, 'contour_points', inp%ci%ncont, 32)
     call get_value(child, 'cluster_radius', inp%ci%rcl, inp%ci%rcl)
     call get_value(child, 'inversion_radius', inp%ci%rinv, inp%ci%rinv)
+    call get_value(child, 'common_alpha', inp%ci%common_alpha, .false.)
     call get_value(child, 'ed_terminator', edt, 'hull'); inp%ci%ed_tail = edt
     call get_value(child, 'fermi_kt', inp%ci%fermi_kt, 0.001_dp)
     call get_value(child, 'fermi_poles', inp%ci%fermi_poles, 0)
@@ -1313,6 +1318,7 @@ contains
     rep%s_range = inp%ci%rcl
     rep%inv_radius = max(inp%ci%rcl, inp%ci%rinv)            ! rinv = 0: the inversion cluster is the kept range
     rep%alpha = standard_alpha() * inp%ci%alpha_scale
+    if (allocated(res%alpha_sub)) rep%alpha_sub = res%alpha_sub
     rep%alpha_scale = inp%ci%alpha_scale
     rep%terminator = inp%ci%ed_tail
     rep%depth_tol = inp%ci%depth_tol
