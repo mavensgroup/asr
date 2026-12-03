@@ -87,22 +87,23 @@ contains
     integer, intent(in) :: orb
     complex(dp), intent(in) :: z(:)
     complex(dp) :: g(size(z))
+    complex(dp), allocatable :: gs(:)          ! reduction target: ifort 2021 crashes on a reduction over the result g
     integer :: ik, ib, ie, info
     real(dp) :: ev(9), rwork(100)
     complex(dp) :: h(9, 9), cw(200)
-    g = (0.0_dp, 0.0_dp)
-    !$omp parallel do private(ik, ib, ie, ev, h, cw, rwork, info) reduction(+:g)
+    allocate (gs(size(z))); gs = (0.0_dp, 0.0_dp)
+    !$omp parallel do private(ik, ib, ie, ev, h, cw, rwork, info) reduction(+:gs)
     do ik = 1, op%nk3
       h = op%hk(:, :, ik)
       call zheev('V', 'U', 9, h, 9, ev, cw, 200, rwork, info)
       do ib = 1, 9
         do ie = 1, size(z)
-          g(ie) = g(ie) + abs(h(orb, ib))**2 / (z(ie) - ev(ib))
+          gs(ie) = gs(ie) + abs(h(orb, ib))**2 / (z(ie) - ev(ib))
         end do
       end do
     end do
     !$omp end parallel do
-    g = g / real(op%nk3, dp)
+    g = gs / real(op%nk3, dp)
   end function green_exact_orbital
 
   !> Representation change (Stuttgart pptrns, Varenna p88):

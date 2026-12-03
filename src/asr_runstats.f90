@@ -14,7 +14,7 @@ module asr_runstats
   implicit none
   private
   public :: run_timer_t, timer_start, timer_stop, wall_seconds, cpu_seconds
-  public :: tb_setup, tb_params, tb_chains, tb_below, tb_dos, tb_bands, tb_density, tb_mix, tb_io, tb_spectral, tb_epi, tb_atom, n_tb, tb_name
+  public :: tb_setup, tb_params, tb_chains, tb_below, tb_dos, tb_bands, tb_density, tb_mix, tb_io, tb_spectral, tb_epi, tb_atom, tb_thermal, n_tb, tb_name
   public :: et_band, et_core, et_dc, et_hartree, et_xc, et_mad, et_sim, et_hubbard, n_et, et_name
 
   !> timer buckets
@@ -30,12 +30,13 @@ module asr_runstats
                         tb_spectral = 10, & !! Bloch spectral function A(k, E) after the SCF
                         tb_epi = 11, &    !! effective pair interactions after the SCF (asr_epi)
                         tb_atom = 12, &   !! free-atom start potentials (once; outside tb_setup)
-                        n_tb = 12
+                        tb_thermal = 13, & !! recursion chains of the thermal DOS at E_F (Sommerfeld T = 0 energy; once)
+                        n_tb = 13
   character(len=*), parameter :: tb_name(n_tb) = [character(len=36) :: &
     'setup (graph, operators, screening)', 'potential parameters', 'recursion chains: SCF contour', &
     'recursion chains: bottom check', 'DOS on the real axis', 'k-space bands and BZ integration', &
     'density, core, Hartree, xc, energy', 'mixing and E_nu windows', 'restart file', 'Bloch spectral function A(k,E)', &
-    'effective pair interactions', 'free-atom start']
+    'effective pair interactions', 'free-atom start', 'recursion chains: thermal DOS']
 
   !> total-energy terms (Ry).  Kohn-Sham form: output density in the input potential.  Their sum is etot (to rounding).
   !> v~_in = v_in + 2Z/r: the nuclear terms -2Z int n / r of the kinetic energy and of the sphere electrostatics cancel, so

@@ -125,6 +125,72 @@ where \(C\) is a semicircle in the upper half-plane from \(E_\text{bot}\) to
 `contour_points`). For a finite temperature `fermi_kt` the contour is
 extended by Matsubara poles (`contour_nodes_fermi`, `fermi_poles`).
 
+### Fermi temperature and resolution
+
+The Matsubara poles lie at \(\mu + i(2n+1)\pi kT\). The lowest one is \(\pi kT\) above the
+real axis. A chain of \(m\) steps resolves structure of about \(W/m\) in a band of width \(W\).
+At a node closer to the axis \(G\) depends on the terminator. It also depends on the position
+of the chain's quasi-discrete poles relative to \(E_F\). These positions move with \(m\). The
+total energy then oscillates with the number of steps. In a magnetic compound with empty
+spheres this oscillation reached 2 mRy per site at `fermi_kt` = 0.001 and 60 to 72 steps. At
+`fermi_kt` = 0.008 it fell to 0.16 mRy per site. The charges and moments hardly depend on it.
+
+A larger \(kT\) adds the Sommerfeld term to the energy. At a fixed electron count
+
+\[
+E(T) = E_0 + \frac{\pi^2}{6}(kT)^2 D(\mu) + O(T^4).
+\]
+
+This also holds for the self-consistent Kohn-Sham energy. The energy is stationary in the
+density, so the change of the density enters at order \(T^4\). The code evaluates the thermally
+broadened DOS
+
+\[
+D_T(\mu) = \int \Big(-\frac{\partial f}{\partial E}\Big) n(E)\,dE
+\]
+
+on its own contour (`contour_nodes_fermi_dos`). The function \(-\partial f/\partial E\) decays on both
+sides. So the path is one line at the height of the Fermi contour, plus the Matsubara points.
+These are double poles of \(-\partial f/\partial z\) with residue \(-kT\,G'(z_n)\). A central difference
+gives \(G'(z_n)\). The chains run at full depth for this step. \(D_T\) differs from \(D\) by order
+\(T^2\). So \(E_0 = E(T) - \tfrac{\pi^2}{6}(kT)^2 D_T\) is correct to order \(T^4\). The remainder at a fixed
+electron count is
+
+\[
+E(T) - \frac{\pi^2}{6}(kT)^2 D_T - E_0 = \pi^4 (kT)^4 \Big[\frac{11}{360} D'' - \frac{1}{72}\frac{D'^2}{D}\Big] + O(T^6),
+\]
+
+with \(D\), \(D'\) and \(D''\) at the Fermi level of \(T = 0\). The plain DOS \(D(\mu)\) in place of \(D_T\) leaves
+\(7/120\) instead of \(11/360\). `test_contour` checks \(D_T\) on discrete levels to \(10^{-6}\). It checks this
+remainder on a semicircular band to 2 %.
+
+The rule for \(kT\) follows from the decay of the chain error. At the Matsubara point \(\mu + i\pi kT\) the error of
+\(G\) falls as \(\exp(-\alpha)\), with
+
+\[
+\alpha = \frac{4\pi m\,kT}{W_\mathrm{eff}}, \qquad W_\mathrm{eff} = 2\sqrt{(E_+ - \mu)(\mu - E_-)}.
+\]
+
+Here \(E_-\) and \(E_+\) are the edges of the whole chain spectrum, not of the d band. The ringing of the energy with
+\(m\) scales with \(\alpha/\sinh\alpha\). It does not shrink until \(\alpha > 1\). For energy differences of 0.25 mRy
+per site choose \(\alpha \approx 4.5\):
+
+\[
+kT \approx \frac{4.5\,W_\mathrm{eff}}{4\pi m}.
+\]
+
+With \(W_\mathrm{eff} \approx 1.7\) Ry this gives about 9 mRy at 66 to 72 steps. The \(T^4\) remainder is then a few
+\(10^{-2}\) mRy per site. At 36 steps the rule asks for about 17 mRy. The \(T^4\) remainder is then too large. So the
+energy route `ed3` needs about 65 steps or more for energy differences at this accuracy.
+
+The code checks the resolution itself. It evaluates \(D_T\) at full depth and with the chains cut by 4 and 8 steps.
+\(D_T\) needs the derivative of \(G\) at the Matsubara points, so it is more sensitive to the resolution than the energy
+is. Its spread over the three depths gives the depth uncertainty of \(E_0\), \(\tfrac{\pi^2}{6}(kT)^2\) times the spread.
+\(E_0\) counts as reliable when all three values are positive and the spread stays below 5 % of \(D_T\). Otherwise
+`asr.out` carries a warning. At `fermi_kt` = 0.001 this happens often: a d metal with \(E_F\) on a steep edge of the d
+band gave \(D_T\) between 480 and 1560 states per Ry against 32. The thermal DOS step then costs about 6 % of the
+contour time.
+
 ## Reference methods
 
 Independent of the continued-fraction machinery the code provides:

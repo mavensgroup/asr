@@ -2,7 +2,12 @@
 !> asr_augcls + asr_edc): ordered compounds, partial (sublattice) disorder and multicomponent alloys.  Collinear spin.
 !>
 !> A component p = (sublattice kappa, chemical species s) has its own potential, E_nu and potential parameters; its weight per
-!> site is w_p = f_kappa x_{s,kappa} (f_kappa: fraction of the sites on sublattice kappa).  Equal ASA spheres (one common S).
+!> site is w_p = f_kappa x_{s,kappa} (f_kappa: fraction of the sites on sublattice kappa).  The ASA sphere belongs to the site.
+!> Every component of sublattice kappa has the radius S_kappa (inp%srad; default: equal spheres of the average WS radius w).  The
+!> radial mesh of a component ends at its S_kappa.  The potential parameters and the sphere Hartree term (2 q / S_kappa) are
+!> therefore those of its own sphere.  w stays the length scale of the structure constants and of the parameters
+!> ((S/w)^(2l+1)).  The screening constants are one set for all sites (standard_alpha, in units of w), as in k space with
+!> std_alpha.
 !> Per iteration:  component potentials -> potential parameters -> for every sublattice one class operator with the origin on
 !> that sublattice; for every component p of it the start site is frozen to p and the operator re-parametrised with p's Delta
 !> (asr_edc_setup) -> G_p(z) on the Fermi contour, one start orbital per orbital group of the site (cubic: s, p_z, t2g, e_g)
@@ -62,12 +67,13 @@ module asr_class_scf
   use asr_augblk, only: blk_work_t, blk_work_init, blk_nbmax
   use asr_chain, only: ed_depth_tol, ed_nchain, ed_nlev, ed_nfall, ed_tail, chain_teams, chain_vec_par
   !$ use omp_lib, only: omp_get_max_threads, omp_set_num_threads, omp_get_max_active_levels, omp_set_max_active_levels
-  use asr_crystal, only: structure_t, ws_radius, in_first_shell
+  use asr_crystal, only: structure_t, ws_radius, in_first_shell, nearest_atom_distance, geo_tol
   use asr_crystal_symmetry, only: symop_t, space_group, is_monomial, orbital_matrix, orbital_groups, reduction_ops
   use asr_crystal_graph, only: crystal_graph_t, crystal_graph, graph_site_ops
   use asr_lmto_alloy, only: structure_blocks
   use asr_sublattice
-  use asr_contour, only: contour_nodes_closed, contour_nodes_fermi, fermi_npole, fermi_nodes_count, gauss_legendre
+  use asr_contour, only: contour_nodes_closed, contour_nodes_fermi, fermi_npole, fermi_nodes_count, gauss_legendre, &
+                         contour_nodes_fermi_dos, fermi_dos_nodes_count, sommerfeld_t0, thermal_dos_check, thermal_depth_cuts
   use asr_mixing, only: anderson_t, anderson_init, anderson_step
   use asr_screening, only: screen_t, screen_structure, screen_matrix, screen_update, screen_project, mode_f, screen_structure_shells
   use asr_epi
@@ -88,6 +94,9 @@ module asr_class_scf
     real(dp), allocatable :: sro_cond(:, :, :, :)       !! sro_cond(k, k', kappa, kappa') = P(species k' on a first-shell site of
                                                         !! sublattice kappa' | species k at a site of kappa)
     real(dp) :: alat = 0.0_dp                          !! graph lattice constant (Bohr)
+    !> ASA sphere radius of every sublattice (Bohr), shared by all components on it, space filling (asr_driver, fill_spheres).
+    !> Not allocated: equal spheres of the average WS radius.
+    real(dp), allocatable :: srad(:)
     character(len=8) :: lattice = 'bcc', xc = 'vbh'
     real(dp) :: rcl = 1.2_dp, rinv = 0.0_dp            !! kept S^alpha range, inversion cluster radius (alat)
     integer :: nlevels = 4, nrec = 0, maxrank = 1, flip_radius = 99, ncont = 32
@@ -150,13 +159,27 @@ module asr_class_scf
     logical :: uform = .false.                             !! SRO potential iterated in the drive u = db (screen_update)
     real(dp), allocatable :: udrive(:)                     !! u of the last iteration (e)
     real(dp), allocatable :: qch(:, :, :)                  !! qch(component, spin, l): sphere charge per channel, one spin channel
-    !> E_nu channels held at their band window (clamp_enu) in the last iteration / in the whole run.  nclamp > 0: the E_nu fixed
-    !> point lies outside the window, the result depends on the window margin, and converged is .false.
+    !> E_nu channels held at the top margin of their band window (clamp_enu) in the last iteration / in the whole run.
+    !> nclamp > 0: the E_nu fixed point lies above the window, the result depends on the window margin, and converged is .false.
     integer :: nclamp = 0, nclamp_run = 0
+    !> E_nu channels held at the floor of their window (D_l = l) in the last iteration.  The E_nu target is clamped to the same
+    !> window, so such a channel is a true fixed point (a convention, as Questaal's floor on pnu); converged may be .true.
+    integer :: nfloor = 0
     !> valence electrons per site in the 3 Ry below the contour bottom, at the first (wbelow1) and the final potential.  The
     !> occupied moments miss this weight.  It must vanish (|wbelow| < wbelow_tol); below_ok is that test.
     real(dp) :: wbelow = 0.0_dp, wbelow1 = 0.0_dp
     logical :: below_ok = .true.
+    !> Fermi contour (fermi_kt > 0): dos_thermal = D_T(E_F), the thermally broadened DOS per site (all spins, states/Ry) at the
+    !> final potential, and etot_t0 = etot - (pi^2/6) (kT)^2 D_T, the energy at T = 0 to O(T^4) (asr_contour::sommerfeld_t0).
+    !> Closed contour (fermi_kt = 0): etot_t0 = etot, dos_thermal = 0.  dos_thermal_spread: max - min of D_T with the chains
+    !> cut by asr_contour::thermal_depth_cuts; etot_t0_err = (pi^2/6) (kT)^2 dos_thermal_spread; t0_ok: E_0 passes
+    !> asr_contour::thermal_dos_check (the Matsubara points are resolved).
+    real(dp) :: dos_thermal = 0.0_dp, etot_t0 = 0.0_dp, dos_thermal_spread = 0.0_dp, etot_t0_err = 0.0_dp
+    logical :: t0_ok = .true.
+    !> range check: atom_nn = largest distance from an atom site to its nearest atom site (alat, asr_crystal::nearest_atom_distance);
+    !> range_ok = the kept S^alpha range (cluster_radius) reaches it
+    real(dp) :: atom_nn = 0.0_dp
+    logical :: range_ok = .true.
     !> contour node values (node, start orbital, component, spin) of the last moment evaluation, and how many of them are not
     !> causal: -Im G <= 0 (edc) or the block -Im G not positive semidefinite (ed3).  A Herglotz function has none.  The
     !> truncated energy-dependent chain can have some (manual/src/theory/energy_dependent.md, causality); the charges then carry the chain error there.
@@ -235,8 +258,10 @@ contains
     real(dp), allocatable :: xin(:), xout(:), xnext(:), wmix(:), nval(:, :), ncore(:, :), ntot(:), vh(:), vxc(:, :), rho(:, :), exc(:)
     real(dp), allocatable :: tmp(:), cum(:), yc(:, :, :), vtmp(:, :), etmp(:, :), esum(:)
     real(dp) :: alpha(0:2), c, avw, rmin, fs, nelec, ef, nn, dvc, dv, e, elo, ehi, flo, fhi, vm, qcell, rlo, rhi, etot, ep, br
-    real(dp) :: ef_in, r2n, denu, rdv, efshift
-    integer :: npass, efmode, pdv, sgdv, kdv
+    real(dp) :: ef_in, r2n, denu, rdv, efshift, rsph
+    integer :: npass, efmode, pdv, sgdv, kdv, cside
+    real(dp) :: etgt
+    logical :: lmv
     real(dp), allocatable :: molo(:, :, :, :), mohi(:, :, :, :), dslo(:, :, :), dshi(:, :, :)
     integer, allocatable :: pk(:), zsh(:, :)
     real(dp), allocatable :: ahat(:, :)
@@ -334,11 +359,16 @@ contains
     call structure_madelung(st, inp%alat, phimad)
     allocate (qbar(ncls))
     call xc_init(xf, inp%xc)
-    ! ---- meshes and atomic starts (equal spheres)
+    ! ---- meshes (each ending at the sphere radius of the component's sublattice) and atomic starts
     allocate (cr(ncomp), enu(0:2, 2, ncomp), pps(ncomp, 2)); enu = 0.0_dp
     nmax = 0
+    if (allocated(inp%srad)) then
+      if (size(inp%srad) /= ncls) error stop 'class_scf: srad needs one sphere radius per sublattice'
+    end if
     do p = 1, ncomp
-      call make_radmesh(inp%spec(psp(p))%z, avw, 0.012_dp, cr(p)%mesh, c)
+      rsph = avw
+      if (allocated(inp%srad)) rsph = inp%srad(pcl(p))
+      call make_radmesh(inp%spec(psp(p))%z, rsph, 0.012_dp, cr(p)%mesh, c)
       n = cr(p)%mesh%n; nmax = max(nmax, n)
       allocate (cr(p)%v(n, nsp), cr(p)%nrad(n, nsp))
       ai%alat = inp%alat; ai%xc = inp%xc; ai%relativistic = inp%relativistic; ai%nspin = nsp; ai%zeta0 = inp%zeta0
@@ -368,6 +398,17 @@ contains
       if (len(smsg) > 0) error stop smsg
     end do
     call structure_blocks(st, sgr(1)%cg, max(inp%rcl, inp%rinv), alpha, mdl%block, mdl%block0, styp)
+    ! range check: every atom must have another atom within the kept range.  cluster_radius is in units of the graph constant
+    ! alat, which is a / period on a decorated graph; there the default can miss the atom-atom bonds (manual, input/asr).
+    block
+      logical :: atom(st%nlabel)
+      integer :: ka
+      atom = [(any([(pcl(p) == ka .and. inp%spec(psp(p))%z > 0.0_dp, p=1, ncomp)]), ka=1, st%nlabel)]
+      res%atom_nn = nearest_atom_distance(st, atom)
+      res%range_ok = res%atom_nn <= inp%rcl * (1.0_dp + geo_tol)
+      if (vb .and. .not. res%range_ok) print '(a,f7.4,a,f7.4,a)', '  WARNING: cluster_radius ', inp%rcl, &
+        ' alat misses the nearest atom-atom bond (', res%atom_nn, ' alat): raise cluster_radius (manual, input/asr)'
+    end block
     allocate (mdl%c(9, ncomp), mdl%d(9, ncomp), mdl%o(9, ncomp), mdl%e(9, ncomp))
     call edc_setup(mdl, pps(:, 1), alpha, 1, ed)
     allocate (cop(ncls), res%nodes(ncls), zsh(ncls, ncls)); zsh = 0
@@ -473,7 +514,7 @@ contains
     call timer_stop(res%timer, tb_setup)
 
     do it = 1, inp%maxit
-      ed_nchain = 0; ed_nlev = 0; ed_nfall = 0; res%nclamp = 0
+      ed_nchain = 0; ed_nlev = 0; ed_nfall = 0; res%nclamp = 0; res%nfloor = 0
       tw_it = wall_seconds()
       do p = 1, ncomp
         n = cr(p)%mesh%n
@@ -689,7 +730,11 @@ contains
             if (rdv > dv) then; dv = rdv; pdv = p; sgdv = sg; kdv = k; end if
           end do
           do l = 0, 2
-            xout(i + n + 1 + l) = enu(l, sg, p) + 0.7_dp * mom(p, sg, 1, l) / max(mom(p, sg, 0, l), 1.0e-6_dp)
+            ! the E_nu target is held in the window of this potential, as E_nu itself is below: a channel whose target lies
+            ! under the floor then has a vanishing residual at the floor (a fixed point), not a residual that never closes
+            etgt = enu(l, sg, p) + 0.7_dp * mom(p, sg, 1, l) / max(mom(p, sg, 0, l), 1.0e-6_dp)
+            lmv = clamp_enu(cr(p)%mesh, cr(p)%v(:, sg), l, inp%spec(psp(p))%nvl(l) - l - 1, inp%spec(psp(p))%z, c, etgt)
+            xout(i + n + 1 + l) = etgt
             denu = max(denu, abs(xout(i + n + 1 + l) - xin(i + n + 1 + l)))
           end do
         end do
@@ -746,9 +791,14 @@ contains
           cr(p)%v(1, sg) = cr(p)%v(2, sg)
           do l = 0, 2
             enu(l, sg, p) = xin(i + n + 1 + l) + max(-0.08_dp, min(0.08_dp, xnext(i + n + 1 + l) - xin(i + n + 1 + l)))
-            if (clamp_enu(cr(p)%mesh, cr(p)%v(:, sg), l, inp%spec(psp(p))%nvl(l) - l - 1, inp%spec(psp(p))%z, c, enu(l, sg, p))) then
-              res%nclamp = res%nclamp + 1; res%nclamp_run = res%nclamp_run + 1
-              if (vb) print '(a,i0,a,i0,a,i0,a,f9.5)', '    E_nu outside its band window: component ', p, ' spin ', sg, ' l ', l, ' -> ', enu(l, sg, p)
+            if (clamp_enu(cr(p)%mesh, cr(p)%v(:, sg), l, inp%spec(psp(p))%nvl(l) - l - 1, inp%spec(psp(p))%z, c, enu(l, sg, p), &
+                          cside)) then
+              if (cside > 0) then
+                res%nclamp = res%nclamp + 1; res%nclamp_run = res%nclamp_run + 1
+                if (vb) print '(a,i0,a,i0,a,i0,a,f9.5)', '    E_nu above its band window: component ', p, ' spin ', sg, ' l ', l, ' -> ', enu(l, sg, p)
+              else
+                res%nfloor = res%nfloor + 1
+              end if
             end if
           end do
         end do
@@ -809,11 +859,14 @@ contains
         call timer_start(res%timer, tb_io); call write_potentials(); call timer_stop(res%timer, tb_io)
       end if
       res%hist_wall(it) = wall_seconds() - tw_it
-      ! dV below the tolerance with E_nu held at its window is not a fixed point (the result would depend on the window margin)
+      ! dV below the tolerance with E_nu held at the top margin is not a fixed point (the result would depend on the margin);
+      ! E_nu held at the floor is one, since its target is held there too
       if (dv < inp%tol .and. it > 3) then; res%converged = (res%nclamp == 0); exit; end if
     end do
-    if (res%nclamp > 0) print '(a,i0,a)', '  WARNING: E_nu held at its band window in the last iteration (', res%nclamp, &
+    if (res%nclamp > 0) print '(a,i0,a)', '  WARNING: E_nu held at the top of its band window in the last iteration (', res%nclamp, &
       ' channels): not a fixed point, the result depends on the window margin'
+    if (res%nfloor > 0) print '(a,i0,a)', '  note: E_nu held at the floor of its band window, D_l = l (', res%nfloor, &
+      ' channels in the last iteration; a fixed point by convention)'
     if (res%nnoncausal > 0) print '(a,i0,a,i0,a)', '  WARNING: Green function not causal at ', res%nnoncausal, ' of ', res%nnode, &
       ' contour node values in the last iteration (truncated energy-dependent chain; manual, theory/energy_dependent)'
     ! valence weight below the contour bottom at the final potential (the occupied moments would miss it)
@@ -823,6 +876,32 @@ contains
     if (vb .or. abs(res%wbelow) >= wbelow_tol) print '(a,es10.2,a)', '  valence weight within 3 Ry below the contour bottom, final potential:', &
       res%wbelow, ' electrons per site (must vanish)'
     if (abs(res%wbelow) >= wbelow_tol) print '(a)', '  WARNING: states below the contour bottom: the charges and the energy miss them'
+    ! Fermi smearing raises the energy by (pi^2/6) (kT)^2 D(E_F) at fixed electron count.  D_T at the final potential (the
+    ! parameters of weight_below: the mixed potential after the last iteration, within the tolerance of the last one) and E_F of
+    ! the last iteration give the energy at T = 0 to O(T^4).
+    ! D_T is evaluated at full depth and with the chains cut by 4 and 8 steps: its spread checks that the Matsubara points
+    ! are resolved (asr_contour::thermal_dos_check).
+    res%etot_t0 = res%etot; res%dos_thermal = 0.0_dp; res%dos_thermal_spread = 0.0_dp; res%etot_t0_err = 0.0_dp; res%t0_ok = .true.
+    if (inp%fermi_kt > 0.0_dp) then
+      block
+        real(dp) :: dts(size(thermal_depth_cuts))
+        integer :: nlev0, ic
+        nlev0 = nlev
+        do ic = 1, size(thermal_depth_cuts)
+          nlev = max(8, nlev0 - thermal_depth_cuts(ic))
+          call dos_thermal(res%ef, dts(ic))
+        end do
+        nlev = nlev0
+        call thermal_dos_check(dts, inp%fermi_kt, res%dos_thermal, res%dos_thermal_spread, res%etot_t0_err, res%t0_ok)
+      end block
+      res%etot_t0 = sommerfeld_t0(res%etot, inp%fermi_kt, res%dos_thermal)
+      if (vb) print '(a,f9.4,a,f18.8,a)', '  thermal DOS D_T(E_F) =', res%dos_thermal, ' /site/Ry;  E_tot at T = 0 (Sommerfeld) =', &
+        res%etot_t0, ' Ry/site'
+      if (vb) print '(a,f9.4,a,es9.2,a)', '  thermal DOS spread over depths m, m-4, m-8 =', res%dos_thermal_spread, &
+        ' /site/Ry;  uncertainty of E_0 =', res%etot_t0_err, ' Ry/site'
+      if (vb .and. .not. res%t0_ok) print '(a)', '  WARNING: D_T depends on the depth: the Matsubara points are not resolved; '// &
+        'E_tot at T = 0 is unreliable (raise fermi_kt or the recursion steps; manual, theory/recursion)'
+    end if
     if (res%uform) res%udrive = ucur
     call xc_finalize(xf)
     do p = 1, ncomp
@@ -896,8 +975,10 @@ contains
           do pp_ = 1, ncomp
             do o = 1, norb(pcl(pp_))
               ll = lorbk(o, pcl(pp_))
-              ! causality at every node in the upper half plane: -Im G > 0 for a Herglotz function (manual/src/theory/energy_dependent.md, causality)
-              do j = 1, nq + 1
+              ! causality at every node in the upper half plane: -Im G > 0 for a Herglotz function (manual/src/theory/energy_dependent.md, causality).
+              ! Only the contour nodes 1..nq count: the DOS probe nq + 1 sits at E_F + i ed_eta, below the lowest Matsubara node when
+              ! kT > ed_eta / pi, and has no weight in the moments.
+              do j = 1, nq
                 if (aimag(zq(j)) <= 0.0_dp) cycle
                 nnode = nnode + 1
                 if (aimag(gz(j, o, pp_, gg)) >= 0.0_dp) npsd = npsd + 1
@@ -939,8 +1020,9 @@ contains
             dm(pp_, gg, 2, ll) = dm(pp_, gg, 2, ll) + xd(2)
             qc(pp_, gg, ll) = qc(pp_, gg, ll) + xm(0) + 2.0_dp * oa(ll) * xm(1) + qa%p(ll) * xm(2)
             dosv(pp_, gg, ll) = dosv(pp_, gg, ll) + xd(0) + 2.0_dp * oa(ll) * xd(1) + qa%p(ll) * xd(2)
-            ! physics bound at every node: -Im of the block matrix (q0, q1; q1, q2) is positive semidefinite in the upper half plane
-            do j = 1, nq + 1
+            ! physics bound at every contour node (1..nq, not the DOS probe): -Im of the block matrix (q0, q1; q1, q2) is positive
+            ! semidefinite in the upper half plane
+            do j = 1, nq
               if (aimag(zq(j)) <= 0.0_dp) cycle
               q0z = gb(j, o, pp_, gg, 0) + 2.0_dp * oa(ll) * gb(j, o, pp_, gg, 1) + oa(ll)**2 * gb(j, o, pp_, gg, 2)
               a_ = -aimag(q0z); c_ = -aimag(gb(j, o, pp_, gg, 2))
@@ -1546,6 +1628,29 @@ contains
         wb = wb - fs * w(pp_) * worbk(o, pcl(pp_)) * aimag(wq(j) * gz(j, o, pp_, gg)) / pi
       end do; end do; end do; end do
     end subroutine weight_below
+
+    !> dt = D_T(efv) = int (-df/dE) n(E) dE per site, all spins (states/Ry), at the current parameters: the DOS of the channel
+    !> charges (gz) on the contour of asr_contour::contour_nodes_fermi_dos.  The chains run at full depth: the central difference
+    !> at the Matsubara points needs G free of the jumps that the adaptive depth makes.  Cost: 48 + 2 npole energies, once.
+    subroutine dos_thermal(efv, dt)
+      real(dp), intent(in) :: efv
+      real(dp), intent(out) :: dt
+      integer, parameter :: nline = 48
+      complex(dp), allocatable :: zq(:), wq(:), gz(:, :, :, :)
+      real(dp) :: dtol
+      integer :: npl, nn, j, o, gg, pp_
+      npl = fermi_npole(inp%fermi_kt); if (inp%fermi_poles > 0) npl = inp%fermi_poles
+      nn = fermi_dos_nodes_count(npl, nline)
+      allocate (zq(nn), wq(nn), gz(nn, nomax, ncomp, nsp))
+      call contour_nodes_fermi_dos(efv, inp%fermi_kt, npl, nline, zq, wq)
+      dtol = ed_depth_tol; ed_depth_tol = 0.0_dp
+      call chain_greens(zq, gz, tbk=tb_thermal)
+      ed_depth_tol = dtol
+      dt = 0.0_dp
+      do gg = 1, nsp; do pp_ = 1, ncomp; do o = 1, norb(pcl(pp_)); do j = 1, nn
+        dt = dt - fs * w(pp_) * worbk(o, pcl(pp_)) * aimag(wq(j) * gz(j, o, pp_, gg)) / pi
+      end do; end do; end do; end do
+    end subroutine dos_thermal
 
     !> SRO: the first shell of the start site of the cluster of sublattice kp goes to the classes ncls + kappa'.
     !> If SRO is given for specific sublattice pairs (kp, k), the nearest shell of sublattice k around kp is selected; otherwise

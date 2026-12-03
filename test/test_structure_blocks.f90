@@ -5,10 +5,12 @@
 !>      today's operators on a periodic box of 10 cubes (large enough not to wrap at 2 levels): today's reduction group and
 !>      orbital matrices bit for bit, the same number of nodes and the same moments for every start orbital.  A box of 4 cubes
 !>      wraps around at 2 levels and gives another node set.
-!>  (S) every space-group operation g of hcp and NiAs maps the blocks of basis site b onto those of g(b):
+!>  (S) every space-group operation g of hcp and NiAs (also with the interstitial 2d sites) maps the blocks of basis site b
+!>      onto those of g(b):
 !>      block0(g b) = D block0(b) D^T, block(g k, g b) = D block(k, b) D^T; the reverse bond holds the transpose.  hcp: the two
 !>      sites are related by inversion, so their on-site p-d blocks are nonzero and opposite, the d-d blocks equal.
-!>  (G) gate G2 on small hcp and NiAs maps with disorder on every sublattice: the reduced operator (monomial reduction group)
+!>  (G) gate G2 on small hcp and NiAs maps (also NiAs with the 2d sites, start on 2d) with disorder on every sublattice: the
+!>      reduced operator (monomial reduction group)
 !>      gives the moments of the unreduced one for every start orbital; partners of an orbital group give equal moments; the
 !>      unreduced operator is symmetric; the block kernel (asr_augblk) gives h x of asr_augcls with distinct site types.
 program test_structure_blocks
@@ -45,9 +47,11 @@ program test_structure_blocks
   call sym_blocks('hcp', 0.0_dp, 1.05_dp, 1.6_dp)
   call sym_blocks('hcp', 1.7_dp, 1.05_dp, 1.6_dp)
   call sym_blocks('nias', 1.617_dp, 1.0_dp, 1.5_dp)
+  call sym_blocks('nias+2d', 1.617_dp, 1.0_dp, 1.5_dp)
   call g2_case('hcp', 0.0_dp, 1.05_dp, 1)
   call g2_case('nias', 1.617_dp, 0.9_dp, 1)
   call g2_case('nias', 1.617_dp, 0.9_dp, 3)
+  call g2_case('nias+2d', 1.617_dp, 0.9_dp, 5)
   call report()
 contains
 
@@ -57,7 +61,10 @@ contains
     type(structure_t), intent(out) :: s
     type(symop_t), allocatable, intent(out) :: ops(:)
     character(len=:), allocatable :: msg
-    if (ca > 0.0_dp) then
+    logical, allocatable :: opt(:)
+    if (name == 'nias+2d') then                  ! NiAs with its optional interstitial sites
+      call prototype_structure('nias', s, msg, c_over_a=ca, optional_sites=opt)
+    else if (ca > 0.0_dp) then
       call prototype_structure(name, s, msg, c_over_a=ca)
     else
       call prototype_structure(name, s, msg)
@@ -241,19 +248,25 @@ contains
     call proto(name, ca, s, ops)
     call graph(s, ops, rcl, 1, cg)
     call structure_blocks(s, cg, rinv, alpha, blk, blk0, typ)
-    call check(all(typ == [(b, b=1, s%nb)]), trim(tag)//': no two basis sites related by a translation (one table each)')
+    if (name == 'nias+2d') then
+      ! labels ignored, the six sites repeat with c/2 (an AlB2-type geometry): 2a sites share one table, and each 2c site
+      ! shares one with the 2d site c/2 above it (one set of screening constants, so S depends on the geometry only)
+      call check(all(typ == [1, 1, 2, 3, 2, 3]), trim(tag)//': sites related by the translation c/2 share a table')
+    else
+      call check(all(typ == [(b, b=1, s%nb)]), trim(tag)//': no two basis sites related by a translation (one table each)')
+    end if
     big = maxval(abs(blk))
     e0 = 0.0_dp; e1 = 0.0_dp; et = 0.0_dp
     do g = 1, size(ops)
       call orbital_matrix(ops(g)%rot, dm)
       do b = 1, s%nb
         b2 = ops(g)%perm(b)
-        e0 = max(e0, maxval(abs(blk0(:, :, b2) - matmul(dm, matmul(blk0(:, :, b), transpose(dm))))))
+        e0 = max(e0, maxval(abs(blk0(:, :, typ(b2)) - matmul(dm, matmul(blk0(:, :, typ(b)), transpose(dm))))))
         do k = 1, cg%nslot
           k2 = slot_of(cg, matmul(ops(g)%rot, cg%bvec(:, k)))
           if (k2 == 0) error stop 'sym_blocks: rotated bond vector is not a slot'
           if ((cg%btgt(k, b) == 0) .neqv. (cg%btgt(k2, b2) == 0)) error stop 'sym_blocks: slot sets do not match'
-          e1 = max(e1, maxval(abs(blk(:, :, k2, b2) - matmul(dm, matmul(blk(:, :, k, b), transpose(dm))))))
+          e1 = max(e1, maxval(abs(blk(:, :, k2, typ(b2)) - matmul(dm, matmul(blk(:, :, k, typ(b)), transpose(dm))))))
         end do
       end do
     end do
@@ -261,7 +274,7 @@ contains
       do k = 1, cg%nslot
         if (cg%btgt(k, b) == 0) cycle
         kr = slot_of(cg, -cg%bvec(:, k))
-        et = max(et, maxval(abs(blk(:, :, kr, cg%btgt(k, b)) - transpose(blk(:, :, k, b)))))
+        et = max(et, maxval(abs(blk(:, :, kr, typ(cg%btgt(k, b))) - transpose(blk(:, :, k, typ(b))))))
       end do
     end do
     print '(2x,a,a,3es10.2,a,es9.2)', trim(tag), ': symmetry errors on-site, bonds, reverse bonds ', e0, e1, et, ', max |S| ', big

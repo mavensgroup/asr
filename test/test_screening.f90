@@ -428,6 +428,7 @@ program test_screening
     call check_close(wrs(2), sn2%w1, 1.0e-12_dp, 'NiAs screen_structure_shells: W(R1_anion) = W1')
   end block
   call test_shell_width()
+  call atom_bond_check()
   call report()
 
 contains
@@ -625,4 +626,21 @@ contains
       dmax = maxval(abs(matmul(gm, matmul(gi, dq)) - dq))
     end if
   end subroutine drive_fixed_point
+
+  !> asr_crystal::nearest_atom_distance on rock salt: Pd on the fcc sites, an empty sphere on the octahedral sites (alat = a).
+  !> The nearest atom pair is Pd-Pd at a / sqrt 2; with E counted as an atom it is Pd-E at a / 2.  On the sc graph of a / 2
+  !> (alat = a / 2) the Pd-Pd bond is 1.414 alat, beyond the default cluster_radius 1.2: the range check warns there.
+  subroutine atom_bond_check()
+    use asr_crystal, only: structure_t, structure_init, nearest_atom_distance
+    type(structure_t) :: rs
+    character(len=:), allocatable :: m
+    real(dp) :: av(3, 3)
+    av = reshape([0.0_dp, 0.5_dp, 0.5_dp, 0.5_dp, 0.0_dp, 0.5_dp, 0.5_dp, 0.5_dp, 0.0_dp], [3, 3])
+    call structure_init(rs, av, reshape([0.0_dp, 0.0_dp, 0.0_dp, 0.5_dp, 0.5_dp, 0.5_dp], [3, 2]), [1, 2], m)
+    call check(len(m) == 0, 'rock salt structure_init')
+    call check_close(nearest_atom_distance(rs, [.true., .false.]), sqrt(0.5_dp), 1.0e-12_dp, 'Pd + E: nearest atom pair Pd-Pd a/sqrt2')
+    call check_close(nearest_atom_distance(rs, [.true., .true.]), 0.5_dp, 1.0e-12_dp, 'Pd + Pd: nearest pair at a/2')
+    call check_close(nearest_atom_distance(rs, [.false., .false.]), 0.0_dp, 0.0_dp, 'no atoms: 0')
+  end subroutine atom_bond_check
+
 end program test_screening

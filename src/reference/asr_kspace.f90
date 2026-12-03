@@ -23,11 +23,12 @@ contains
     real(dp), intent(in) :: t, egrid(:), eta
     integer, intent(in) :: nk
     complex(dp) :: g(size(egrid))
+    complex(dp), allocatable :: gs(:)          ! reduction target: ifort 2021 crashes on a reduction over the result g
     integer :: ix, iy, iz, ie
     real(dp) :: kx, ky, kz, eps
     complex(dp) :: z
-    g = (0.0_dp, 0.0_dp)
-    !$omp parallel do collapse(2) private(ix, iy, iz, kx, ky, kz, eps, ie, z) reduction(+:g)
+    allocate (gs(size(egrid))); gs = (0.0_dp, 0.0_dp)
+    !$omp parallel do collapse(2) private(ix, iy, iz, kx, ky, kz, eps, ie, z) reduction(+:gs)
     do iz = 0, nk - 1
       do iy = 0, nk - 1
         do ix = 0, nk - 1
@@ -41,13 +42,13 @@ contains
           end select
           do ie = 1, size(egrid)
             z = cmplx(egrid(ie), eta, dp)
-            g(ie) = g(ie) + 1.0_dp / (z - eps)
+            gs(ie) = gs(ie) + 1.0_dp / (z - eps)
           end do
         end do
       end do
     end do
     !$omp end parallel do
-    g = g / real(nk, dp)**3
+    g = gs / real(nk, dp)**3
   end function kspace_green
 
   !> B2 (CsCl) ordered compound on bcc: on-site +delta on the A site, -delta on B,
@@ -57,11 +58,12 @@ contains
     real(dp), intent(in) :: t, delta, egrid(:), eta
     integer, intent(in) :: nk
     complex(dp) :: g(size(egrid))
+    complex(dp), allocatable :: gs(:)          ! reduction target: ifort 2021 crashes on a reduction over the result g
     integer :: ix, iy, iz, ie
     real(dp) :: kx, ky, kz, eps
     complex(dp) :: z
-    g = (0.0_dp, 0.0_dp)
-    !$omp parallel do collapse(2) private(ix, iy, iz, kx, ky, kz, eps, ie, z) reduction(+:g)
+    allocate (gs(size(egrid))); gs = (0.0_dp, 0.0_dp)
+    !$omp parallel do collapse(2) private(ix, iy, iz, kx, ky, kz, eps, ie, z) reduction(+:gs)
     do iz = 0, nk - 1
       do iy = 0, nk - 1
         do ix = 0, nk - 1
@@ -70,12 +72,12 @@ contains
           eps = -8 * t * cos(kx / 2) * cos(ky / 2) * cos(kz / 2)
           do ie = 1, size(egrid)
             z = cmplx(egrid(ie), eta, dp)
-            g(ie) = g(ie) + (z + delta) / (z * z - delta * delta - eps * eps)
+            gs(ie) = gs(ie) + (z + delta) / (z * z - delta * delta - eps * eps)
           end do
         end do
       end do
     end do
     !$omp end parallel do
-    g = g / real(nk, dp)**3
+    g = gs / real(nk, dp)**3
   end function kspace_green_b2
 end module asr_kspace

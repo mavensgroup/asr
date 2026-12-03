@@ -274,7 +274,9 @@ Four statements are proven.
    \(E_F\) the count is then not monotone in \(E_F\), and the SCF can stall.
 
 Both routes print the number of contour node values that are not causal, and `asr.out`
-carries a warning when the number is not zero in the last iteration. Treat a DOS with
+carries a warning when the number is not zero in the last iteration. The count covers the
+contour nodes only. The DOS probe at \(E_F + i\,\)`ed_eta` has no weight in the moments and is
+left out. Treat a DOS with
 negative values as not converged in the number of steps.
 
 ## Tails, depth and cost

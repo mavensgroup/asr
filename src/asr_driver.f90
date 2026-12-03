@@ -9,12 +9,19 @@
 !>                  (translations of the decoration cell applied to every position; default "P")
 !>                  or lattice = "cell" (method = "kspace" only; e.g. SQS supercells, tools/sqs.py): alat, vectors = [[a1], [a2], [a3]]
 !>                  (alat units), site_classes = true|false (one potential per site instead of per species; default false)
+!>                  or a named prototype (asr_prototypes: b2, hex, hcp, nias; c_over_a or c for the hexagonal ones).  Without
+!>                  positions the sublattices take the prototype's labels, or one site each; with the prototype's optional sites
+!>                  (nias: the interstitial 2d sites as a third sublattice) when their number asks for them
 !>   [[species]]    symbol, z, nval, konfig = [ns, np, nd, nf] (valence principal quantum numbers), occupations = [n_s, n_d]
-!>                  (neutral-atom start), spin_sign = 1 | -1 (sign of this species' start polarisation),
+!>                  (neutral-atom start), spin_sign = 1 | -1 (sign of this species' start polarisation); z = 0 with nval = 0 is
+!>                  an empty sphere or the vacancy of a partly filled site (konfig [1, 2, 3, 4]: no core; occupations [0, 0]),
 !>                  hubbard_u, hubbard_j (eV; +U on the d shell with U_eff = U - J, asr_hubbard), hubbard_l (2 only)
 !>   [[sublattice]] name, positions = [[x, y, z], ...] (fractional coordinates of the decoration cell), species = ["A", ...],
-!>                  concentrations = [x_A, ...] (sum 1; may be omitted for one species)
-!>   [[site]]       (lattice = "cell") position = [x, y, z] (Cartesian, alat units), species = "<symbol>"
+!>                  concentrations = [x_A, ...] (sum 1; may be omitted for one species), radius (Bohr: the ASA sphere of the
+!>                  sublattice's sites, shared by all its species; on every sublattice or on none = equal spheres; the sphere
+!>                  volumes must fill the cell to 0.1 %, and are then scaled to fill it exactly, asr_crystal::fill_spheres)
+!>   [[site]]       (lattice = "cell") position = [x, y, z] (Cartesian, alat units), species = "<symbol>", radius (Bohr, as above;
+!>                  the sites of one class share one radius)
 !>   [[sro]]        (method = "asr") first-shell Warren-Cowley short-range order: sublattices = ["A", "B"] (optional with one
 !>                  sublattice), shell = 1, pairs = [["Fe", "Ni", alpha], ...] (one sublattice: unlike pairs, symmetric, diagonal
 !>                  derived; alpha > 0 = the pair avoids contact, 1 = never neighbours); see asr_sro
@@ -41,7 +48,8 @@
 !>                  U(c, s) with s >= c is computed and U(s, c) = U(c, s): fewer chains, no error measure),
 !>                  file (default "epi.toml": the pair tables)
 !>   [kspace]       (method = "kspace") nk, bz = "tetra"|"gauss", smear, sigma, trace, dos_nk, sphere_ratio (r_A / r_B of a B2
-!>                  structure; default 1 = equal spheres), alpha_scale (diagnostic: screening constants times this factor),
+!>                  structure; default 1 = equal spheres; the older form of radius on the two sublattices, which it excludes),
+!>                  alpha_scale (diagnostic: screening constants times this factor),
 !>                  std_alpha (diagnostic: the recursion's standard alpha instead of the hard-core alpha of sigma),
 !>                  second_order (diagnostic, default false: the orthogonal second-order
 !>                  H^(2) = E_nu + h - h o h of the recursion route, no h p h overlap, density M0 phi^2 + 2 M1 phi phidot +
@@ -60,7 +68,7 @@ module asr_driver
   use asr_input_lmto, only: lmto_species_t, lmto_input_t
   use asr_asa, only: core_shells_for, asa_class_result_t
   use asr_lmto_driver, only: run_lmto, atom_shells
-  use asr_crystal, only: structure_t, structure_init, ws_radius, cell_volume
+  use asr_crystal, only: structure_t, structure_init, ws_radius, cell_volume, det3, fill_spheres
   use asr_prototypes, only: prototype_structure, prototype_names
   use asr_sublattice, only: decoration_t, decoration_build, decoration_structure
   use asr_sro, only: sro_conditional
@@ -100,11 +108,13 @@ contains
     type(toml_error), allocatable :: perr
     integer :: i, j, k, slash, nsp, nsub, npos, nsc, period, nmax
     real(dp) :: x, alat, ratio, coa, c_ang, vec3(3, 3)
-    real(dp), allocatable :: pos(:, :), tpos(:, :)
+    real(dp), allocatable :: pos(:, :), tpos(:, :), rin(:), rs(:)
     integer, allocatable :: owner(:), towner(:)
+    logical, allocatable :: hrad(:)
     character(len=:), allocatable :: lat, xcs, edt, cen, str
-    logical :: kspace, cell, decor, has_coa, has_pos, has_vec, is_cubic_dec
-    type(structure_t) :: proto_st
+    logical :: kspace, cell, decor, has_coa, has_pos, has_vec, is_cubic_dec, empty
+    type(structure_t) :: proto_st, proto_full
+    logical, allocatable :: popt(:)
 
     msg = ''
     call toml_load(table, filename, error=perr)
@@ -200,6 +210,13 @@ contains
           call prototype_structure(lat, proto_st, msg)
         end if
         if (len(msg) > 0) then; msg = '[structure] '//msg; return; end if
+        ! the prototype with its optional sites (NiAs: the interstitial 2d sites), used when the sublattices ask for them
+        if (has_coa) then
+          call prototype_structure(lat, proto_full, msg, c_over_a=coa, optional_sites=popt)
+        else
+          call prototype_structure(lat, proto_full, msg, optional_sites=popt)
+        end if
+        if (len(msg) > 0) then; msg = '[structure] '//msg; return; end if
       else if (is_cubic_dec .and. has_coa) then
         msg = '[structure] c / c_over_a belongs to a hexagonal prototype, not to '//lat; return
       end if
@@ -217,14 +234,25 @@ contains
                            'hubbard_u  ', 'hubbard_j  ', 'hubbard_l  '], '[[species]]', msg)
       if (len(msg) > 0) return
       call get_value(sp, 'symbol', inp%species(i)%symbol, 'X')
+      if (.not. (sp%has_key('z') .and. sp%has_key('nval'))) then; msg = '[[species]] needs z and nval'; return; end if
       call get_value(sp, 'z', inp%species(i)%z, 0.0_dp)
       call get_value(sp, 'nval', inp%species(i)%nval, 0)
+      call check_species_charge(inp%species(i), msg); if (len(msg) > 0) return
+      empty = inp%species(i)%z == 0.0_dp
+      if (empty) then                                  ! empty sphere: no core, no electrons of its own
+        inp%species(i)%konfig = [1, 2, 3, 4]; inp%species(i)%occ_s = 0.0_dp; inp%species(i)%occ_d = 0.0_dp
+      end if
       call get_value(sp, 'spin_sign', x, 1.0_dp); inp%species(i)%spin_sign = sign(1.0_dp, x)
       nullify (ka)
       call get_value(sp, 'konfig', ka, requested=.false.)
       if (associated(ka)) then
         if (len(ka) /= 4) then; msg = '[[species]] konfig needs 4 integers (s,p,d,f)'; return; end if
         do j = 1, 4; call get_value(ka, j, inp%species(i)%konfig(j - 1)); end do
+        if (empty .and. size(core_shells_for(inp%species(i)%konfig)) > 0) then
+          msg = '[[species]] '//inp%species(i)%symbol//': z = 0 (empty sphere) has no core: konfig must be [1, 2, 3, 4] '// &
+                '(or omitted)'
+          return
+        end if
       else                                             ! the default, written into the table for the resolved input
         call get_value(sp, 'konfig', ka); call set_value(ka, inp%species(i)%konfig)
       end if
@@ -234,10 +262,14 @@ contains
         if (len(ka) /= 2) then; msg = '[[species]] occupations needs 2 numbers (s,d)'; return; end if
         call get_value(ka, 1, x); inp%species(i)%occ_s = x
         call get_value(ka, 2, x); inp%species(i)%occ_d = x
+        if (empty .and. (inp%species(i)%occ_s /= 0.0_dp .or. inp%species(i)%occ_d /= 0.0_dp)) then
+          msg = '[[species]] '//inp%species(i)%symbol//': z = 0 (empty sphere) has no electrons of its own: occupations '// &
+                'must be [0, 0] (or omitted)'
+          return
+        end if
       else
         call get_value(sp, 'occupations', ka); call set_value(ka, [inp%species(i)%occ_s, inp%species(i)%occ_d])
       end if
-      if (inp%species(i)%z <= 0.0_dp .or. inp%species(i)%nval <= 0) then; msg = '[[species]] needs z and nval'; return; end if
       call read_hubbard(sp, inp%species(i), msg); if (len(msg) > 0) return
       do j = 1, i - 1
         if (inp%species(j)%symbol == inp%species(i)%symbol) then; msg = 'duplicate [[species]] symbol '//inp%species(i)%symbol; return; end if
@@ -249,10 +281,13 @@ contains
       nullify (arr)
       call get_value(table, 'site', arr, requested=.false.)
       if (.not. associated(arr)) then; msg = 'lattice "cell" needs [[site]] entries'; return; end if
-      allocate (inp%li%site_pos(3, len(arr)), inp%li%site_sp(len(arr)))
+      allocate (inp%li%site_pos(3, len(arr)), inp%li%site_sp(len(arr)), rin(len(arr)), hrad(len(arr)))
+      rin = 0.0_dp
       do i = 1, len(arr)
         call get_value(arr, i, sp)
-        call check_keys(sp, ['position', 'species '], '[[site]]', msg); if (len(msg) > 0) return
+        call check_keys(sp, ['position', 'species ', 'radius  '], '[[site]]', msg); if (len(msg) > 0) return
+        hrad(i) = sp%has_key('radius')
+        if (hrad(i)) call get_value(sp, 'radius', rin(i), 0.0_dp)
         nullify (ka); call get_value(sp, 'position', ka, requested=.false.)
         if (.not. associated(ka)) then; msg = '[[site]] needs position = [x, y, z]'; return; end if
         if (len(ka) /= 3) then; msg = '[[site]] position needs 3 numbers'; return; end if
@@ -264,6 +299,24 @@ contains
         end do
         if (inp%li%site_sp(i) == 0) then; msg = '[[site]] species "'//str//'" is not a [[species]] symbol'; return; end if
       end do
+      ! sphere radii (Bohr): on every site or on none (equal spheres); one class (species, unless site_classes) has one sphere
+      if (any(hrad)) then
+        if (.not. all(hrad)) then; msg = '[[site]] radius must be given on every site or on none (equal spheres)'; return; end if
+        if (.not. inp%li%site_classes) then
+          do i = 1, size(rin)
+            do j = 1, i - 1
+              if (inp%li%site_sp(j) == inp%li%site_sp(i) .and. rin(j) /= rin(i)) then
+                msg = '[[site]] radius: the sites of one species share one potential and so one sphere; give them one radius, '// &
+                      'or set site_classes = true'
+                return
+              end if
+            end do
+          end do
+        end if
+        call fill_spheres(abs(det3(inp%li%cell_vec)) * inp%ci%alat**3, rin, msg)
+        if (len(msg) > 0) then; msg = '[[site]] radius (Bohr): '//msg; return; end if
+        inp%li%site_rad = rin
+      end if
     else
       if (table%has_key('site')) then; msg = '[[site]] entries need lattice = "cell"; a structure with sublattices takes [[sublattice]]'; return; end if
       nullify (arr)
@@ -271,11 +324,15 @@ contains
       if (.not. associated(arr)) then; msg = 'no [[sublattice]] given'; return; end if
       nsub = len(arr)
       allocate (inp%subname(nsub), inp%ci%nsc(nsub), inp%ci%spc(nsp, nsub), inp%ci%conc(nsp, nsub), pos(3, 0), owner(0))
+      allocate (rin(nsub), hrad(nsub)); rin = 0.0_dp
       inp%ci%spc = 0; inp%ci%conc = 0.0_dp
       do i = 1, nsub
         call get_value(arr, i, sp)
-        call check_keys(sp, ['name          ', 'positions     ', 'species       ', 'concentrations'], '[[sublattice]]', msg)
+        call check_keys(sp, ['name          ', 'positions     ', 'species       ', 'concentrations', 'radius        '], &
+                        '[[sublattice]]', msg)
         if (len(msg) > 0) return
+        hrad(i) = sp%has_key('radius')
+        if (hrad(i)) call get_value(sp, 'radius', rin(i), 0.0_dp)
         call get_value(sp, 'name', str, 'S'); inp%subname(i) = str
         nullify (ka)
         call get_value(sp, 'positions', ka, requested=.false.)
@@ -341,25 +398,51 @@ contains
         if (len(msg) > 0) then; msg = '[[sublattice]]: '//msg; return; end if
       else
         if (size(pos, 2) == 0) then
+          ! the default sites by prototype label or one per sublattice; else the same with the optional sites
           if (nsub == proto_st%nlabel) then
             inp%ci%st = proto_st
           else if (nsub == proto_st%nb) then
             call structure_init(inp%ci%st, proto_st%avec, proto_st%frac, [(i, i=1, nsub)], msg)
             if (len(msg) > 0) return
+          else if (any(popt) .and. nsub == proto_full%nlabel) then
+            inp%ci%st = proto_full
+          else if (any(popt) .and. nsub == proto_full%nb) then
+            call structure_init(inp%ci%st, proto_full%avec, proto_full%frac, [(i, i=1, nsub)], msg)
+            if (len(msg) > 0) return
           else
             msg = '[[sublattice]]: prototype '//trim(lat)//' has '//trim(itoa_d(proto_st%nlabel))//' sublattice(s) ('// &
-                  trim(itoa_d(proto_st%nb))//' basis sites); give positions explicitly to define another split'
+                  trim(itoa_d(proto_st%nb))//' basis sites)'
+            if (any(popt)) msg = msg//', or '//trim(itoa_d(proto_full%nlabel))//' with its optional sites ('// &
+                                 trim(itoa_d(proto_full%nb))//' basis sites)'
+            msg = msg//'; give positions explicitly to define another split'
             return
           end if
         else
-          call match_prototype_positions(proto_st, pos, owner, nsub, inp%ci%st, msg)
+          call match_prototype_positions(proto_full, popt, pos, owner, nsub, inp%ci%st, msg)
           if (len(msg) > 0) then; msg = '[[sublattice]]: '//msg; return; end if
         end if
       end if
       if (kspace .and. nmax > 1) then
         msg = 'method = "kspace" needs an ordered structure (one species per sublattice); disorder runs with method = "asr"'; return
       end if
+      ! sphere radii (Bohr): one per sublattice, shared by its sites and by all species on it; on every sublattice or on none
+      ! (equal spheres of the average WS radius)
+      if (any(hrad)) then
+        if (.not. all(hrad)) then; msg = '[[sublattice]] radius must be given on every sublattice or on none (equal spheres)'; return; end if
+        rs = rin(inp%ci%st%label)
+        call fill_spheres(cell_volume(inp%ci%st) * inp%ci%alat**3, rs, msg)
+        if (len(msg) > 0) then; msg = '[[sublattice]] radius (Bohr): '//msg; return; end if
+        allocate (inp%ci%srad(nsub))
+        do k = 1, nsub; inp%ci%srad(k) = rs(findloc(inp%ci%st%label, k, 1)); end do
+      end if
     end if
+    ! the electrons of the cell come from the atoms: a structure of empty spheres (z = 0) only has none
+    if (cell) then
+      empty = all([(inp%species(inp%li%site_sp(i))%nval == 0, i=1, size(inp%li%site_sp))])
+    else
+      empty = all([((inp%species(inp%ci%spc(j, k))%nval == 0, j=1, inp%ci%nsc(k)), k=1, nsub)])
+    end if
+    if (empty) then; msg = 'the structure holds no atom (z > 0): empty spheres alone have no electrons'; return; end if
     if (table%has_key('sro')) then
       if (kspace .or. cell) then; msg = '[[sro]] needs method = "asr" on a structure with [[sublattice]]'; return; end if
       call read_sro(table, inp, msg); if (len(msg) > 0) return
@@ -533,6 +616,9 @@ contains
       inp%li%mixing = inp%ci%beta; inp%li%tolerance = inp%ci%tol; inp%li%maxit = inp%ci%maxit; inp%li%zeta0 = inp%ci%zeta0
       inp%li%relativistic = inp%ci%relativistic
       inp%li%emin = inp%emin; inp%li%emax = inp%emax; inp%li%npoints = inp%npoints; inp%li%dos_smear = inp%eta
+      if (abs(ratio - 1.0_dp) > 1.0e-12_dp .and. (allocated(inp%ci%srad) .or. allocated(inp%li%site_rad))) then
+        msg = '[kspace] sphere_ratio and radius exclude each other: give radius on every [[sublattice]] instead'; return
+      end if
       if (cell) then
         if (abs(ratio - 1.0_dp) > 1.0e-12_dp) then; msg = '[kspace] sphere_ratio needs a decorated B2 structure'; return; end if
         inp%li%lattice = 'cell'; inp%li%species = inp%species
@@ -541,13 +627,35 @@ contains
       else
         call kspace_structure_cell(inp%ci%st, inp%species, inp%ci%spc(1, :), inp%subname, ratio, inp%li, msg)
       end if
+      if (len(msg) > 0) return
+      ! one class per sublattice (site_sp): the sphere of the sublattice
+      if (allocated(inp%ci%srad)) inp%li%site_rad = inp%ci%srad(inp%li%site_sp)
     end if
   end subroutine read_run_input
+
+  !> Nuclear charge and valence of one [[species]] entry.  An atom has z > 0 and 1 <= nval <= z.  z = 0 is an empty sphere, or
+  !> the vacancy component of a partly filled site.  It has no nucleus, no core and no electrons of its own (nval = 0).  It still
+  !> has its own potential, valence charge (from the neighbours) and potential parameters.  Every other combination is an
+  !> input error.
+  subroutine check_species_charge(spec, msg)
+    type(lmto_species_t), intent(in) :: spec
+    character(len=:), allocatable, intent(inout) :: msg
+    if (spec%z < 0.0_dp .or. spec%nval < 0) then
+      msg = '[[species]] '//spec%symbol//': z and nval must be >= 0'
+    else if (spec%z == 0.0_dp .and. spec%nval /= 0) then
+      msg = '[[species]] '//spec%symbol//': z = 0 is an empty sphere (or a vacancy) and has no electrons of its own: nval must be 0'
+    else if (spec%z > 0.0_dp .and. spec%nval == 0) then
+      msg = '[[species]] '//spec%symbol//': an atom (z > 0) needs nval >= 1; z = 0 with nval = 0 is an empty sphere'
+    else if (real(spec%nval, dp) > spec%z) then
+      msg = '[[species]] '//spec%symbol//': nval must not exceed z'
+    end if
+  end subroutine check_species_charge
 
   !> +U keys of one [[species]] entry (asr_hubbard): hubbard_u and hubbard_j in eV (U >= 0, 0 <= J <= U), hubbard_l = 2 (the d
   !> shell, the only one supported).  hubbard_j and hubbard_l need hubbard_u.  U_eff = U - J is converted to Ry here, the one
   !> place of the conversion.  With hubbard_u given, the defaults of hubbard_j and hubbard_l are written into the table for the
   !> resolved input.  A species without hubbard_u adds no key: it has no +U, and the resolved input of such runs is unchanged.
+  !> Only an atom (z > 0) takes hubbard_u: an empty sphere has no d shell of its own.
   subroutine read_hubbard(sp, spec, msg)
     use asr_hubbard, only: hubbard_ueff_ry, hubbard_l
     type(toml_table), intent(inout) :: sp
@@ -555,6 +663,10 @@ contains
     character(len=:), allocatable, intent(inout) :: msg
     if (.not. sp%has_key('hubbard_u')) then
       if (sp%has_key('hubbard_j') .or. sp%has_key('hubbard_l')) msg = '[[species]] hubbard_j / hubbard_l need hubbard_u'
+      return
+    end if
+    if (spec%z == 0.0_dp) then
+      msg = '[[species]] '//spec%symbol//': hubbard_u needs an atom (z > 0); an empty sphere (z = 0) has no d shell of its own'
       return
     end if
     call get_value(sp, 'hubbard_u', spec%hub_u_ev, 0.0_dp)
@@ -755,15 +867,19 @@ contains
     if (li%lattice == 'b2') li%species = [li%species(li%site_sp(1)), li%species(li%site_sp(2))]
   end subroutine kspace_structure_cell
 
-  !> Match explicit fractional positions pos(3, n) with sublattice labels owner(1:n) against a prototype structure p.
-  subroutine match_prototype_positions(p, pos, owner, nsub, s, msg)
+  !> Match explicit fractional positions pos(3, n) with sublattice labels owner(1:n) against a prototype structure p with the
+  !> optional sites opt(b).  Every other site must belong to one sublattice.  An optional site without a position is left out.
+  !> Without optional sites in pos the structure is the default one, with the sites in the prototype's order.
+  subroutine match_prototype_positions(p, opt, pos, owner, nsub, s, msg)
     use asr_crystal, only: same_frac
     type(structure_t), intent(in) :: p
+    logical, intent(in) :: opt(:)
     real(dp), intent(in) :: pos(:, :)
     integer, intent(in) :: owner(:), nsub
     type(structure_t), intent(out) :: s
     character(len=:), allocatable, intent(out) :: msg
     integer :: lab(p%nb), i, b
+    integer, allocatable :: keep(:)
     logical :: hit
     msg = ''; lab = 0
     do i = 1, size(pos, 2)
@@ -776,11 +892,12 @@ contains
       end do
       if (.not. hit) then; msg = 'a sublattice position is not a basis site of the prototype'; return; end if
     end do
-    if (any(lab == 0)) then; msg = 'a site of the prototype belongs to no sublattice'; return; end if
+    if (any(lab == 0 .and. .not. opt)) then; msg = 'a site of the prototype belongs to no sublattice'; return; end if
     do i = 1, nsub
       if (.not. any(lab == i)) then; msg = 'a sublattice has no site'; return; end if
     end do
-    call structure_init(s, p%avec, p%frac, lab, msg)
+    keep = pack([(b, b=1, p%nb)], lab > 0)
+    call structure_init(s, p%avec, p%frac(:, keep), lab(keep), msg)
   end subroutine match_prototype_positions
 
   function itoa_d(i) result(t)
@@ -850,6 +967,8 @@ contains
         real(count(inp%ci%st%label == p), dp) / real(inp%ci%st%nb, dp), '  species: ', &
         (trim(inp%species(inp%ci%spc(ie, p))%symbol)//' ', ie=1, inp%ci%nsc(p))
     end do
+    if (allocated(inp%ci%srad)) print '(a,*(a,f8.5))', '  sphere radius S(Bohr) per sublattice (space filling):', &
+      (' '//trim(inp%subname(p))//' ', inp%ci%srad(p), p=1, inp%ci%st%nlabel)
     inp%ci%ndos = inp%npoints; inp%ci%dos_emin = inp%emin; inp%ci%dos_emax = inp%emax; inp%ci%dos_eta = inp%eta
     t_scf = rep_wall()
     call class_scf(inp%ci, res, verbose=.true.)
@@ -1308,6 +1427,8 @@ contains
     do kap = 1, rep%nsub
       rep%sub(kap)%name = inp%subname(kap)
       rep%sub(kap)%frac = real(count(inp%ci%st%label == kap), dp) / real(inp%ci%st%nb, dp)
+      rep%sub(kap)%sws = avw
+      if (allocated(inp%ci%srad)) rep%sub(kap)%sws = inp%ci%srad(kap)
       rep%sub(kap)%nspec = inp%ci%nsc(kap)
       allocate (rep%sub(kap)%species(rep%sub(kap)%nspec), rep%sub(kap)%conc(rep%sub(kap)%nspec))
       do i = 1, rep%sub(kap)%nspec
@@ -1315,6 +1436,8 @@ contains
         rep%sub(kap)%conc(i) = inp%ci%conc(i, kap)
       end do
     end do
+
+    rep%equal_spheres = all(abs(rep%sub(:)%sws - avw) <= 1.0e-12_dp * avw)
 
     ! Components
     allocate (rep%comp(res%ncomp))
@@ -1327,7 +1450,7 @@ contains
       rep%comp(p)%valence = inp%species(res%comp_spec(p))%nval
       rep%comp(p)%concentration = res%comp_x(p)
       rep%comp(p)%weight_per_site = res%comp_w(p)
-      rep%comp(p)%sws = avw
+      rep%comp(p)%sws = rep%sub(res%comp_cls(p))%sws
       rep%comp(p)%qnet = res%comp(p)%qnet
       rep%comp(p)%moment = res%comp(p)%moment
       rep%comp(p)%enu = res%comp(p)%enu
@@ -1365,6 +1488,9 @@ contains
     rep%converged = res%converged
     rep%ef = res%ef
     rep%etot = res%etot
+    rep%thermal_on = inp%ci%fermi_kt > 0.0_dp; rep%etot_t0 = res%etot_t0; rep%dos_thermal = res%dos_thermal
+    rep%dos_thermal_spread = res%dos_thermal_spread; rep%etot_t0_err = res%etot_t0_err; rep%t0_ok = res%t0_ok
+    rep%atom_nn = res%atom_nn; rep%range_ok = res%range_ok
     rep%eterm = res%eterm
     if (allocated(res%ecomp)) rep%ecomp = res%ecomp
     if (allocated(res%hist_etot)) rep%hist_etot = res%hist_etot
@@ -1382,6 +1508,7 @@ contains
     ! Diagnostics
     rep%nclamp = res%nclamp
     rep%nclamp_run = res%nclamp_run
+    rep%nfloor = res%nfloor
     rep%nnoncausal = res%nnoncausal
     rep%nnode = res%nnode
     rep%wbelow1 = res%wbelow1

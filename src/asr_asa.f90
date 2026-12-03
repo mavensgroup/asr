@@ -25,6 +25,7 @@ module asr_asa
   implicit none
   private
   public :: asa_class_t, asa_input_t, asa_class_result_t, asa_result_t, asa_scf, core_shells_for, asa_dos, atomic_start, bands_moments
+  public :: class_alpha
 
   type :: asa_class_t
     real(dp) :: z = 0.0_dp
@@ -83,9 +84,12 @@ module asr_asa
     real(dp) :: eband = 0.0_dp, sumev = 0.0_dp
     integer :: iter = 0
     logical :: converged = .false.
-    !> E_nu channels held at their band window (clamp_enu) in the last iteration / in the whole run.  nclamp > 0: the result
-    !> depends on the window margin and is reported as not converged.
+    !> E_nu channels held at the top margin of their band window (clamp_enu) in the last iteration / in the whole run.
+    !> nclamp > 0: the result depends on the window margin and is reported as not converged.
     integer :: nclamp = 0, nclamp_run = 0
+    !> E_nu channels held at the floor of their window (D_l = l) in the last iteration.  The E_nu target is clamped to the same
+    !> window, so such a channel is a true fixed point (a convention, as Questaal's floor on pnu).
+    integer :: nfloor = 0
     !! SCF history, rows 1:iter (dV in Ry; moment in mu_B and qnet in electrons per class; total energy per atom in Ry)
     real(dp), allocatable :: hist_dv(:), hist_ef(:), hist_moment(:, :), hist_qnet(:, :), hist_etot(:)
     !> report data, last iteration.  eterm(n_et): the terms of etot per atom (asr_runstats et_*; their sum is etot to rounding;
@@ -97,6 +101,23 @@ module asr_asa
   end type asa_result_t
 
 contains
+
+  !> Screening constants (s, p, d) of class ic in units of w^(2l+1), w = avw the average WS radius (Bohr), times alpha_scale.
+  !> Default: hard spheres of radius sigma S_ic, alpha_l = (sigma S_ic / w)^(2l+1) / (2 (2l+1)) (alpha_from_sigma).  This set
+  !> follows the sphere of the class.  std_alpha: the recursion's one standard set for every class, whatever its radius.  With
+  !> second_order it gives the H^(2) of route edc, also for unequal spheres.  The full ASA problem (second_order = false) does
+  !> not depend on the choice, apart from the cluster truncation of S^alpha (manual, TB-LMTO-ASA, unequal spheres).
+  pure function class_alpha(inp, ic, avw) result(al)
+    type(asa_input_t), intent(in) :: inp
+    integer, intent(in) :: ic
+    real(dp), intent(in) :: avw
+    real(dp) :: al(0:2)
+    if (inp%std_alpha) then
+      al = inp%alpha_scale * standard_alpha()
+    else
+      al = inp%alpha_scale * alpha_from_sigma(inp%sigma, inp%cls(ic)%sws / avw)
+    end if
+  end function class_alpha
 
   function core_shells_for(nvl) result(sh)
     integer, intent(in) :: nvl(0:3)
@@ -132,7 +153,9 @@ contains
     type(anderson_t) :: mixer
     real(dp) :: c, avw, ef, nelec, dv, dvc, e, ratio, qcore_s, qval_s, etot, sumev, eband
     real(dp), allocatable :: esum(:)
-    integer :: ncl, nsp, it, ic, s, l, is, k, n, ia, nod
+    integer :: ncl, nsp, it, ic, s, l, is, k, n, ia, nod, cside
+    real(dp) :: etgt
+    logical :: lmv
     logical :: vb, core_ok
     type(asa_class_result_t), allocatable :: cr(:)
     real(dp) :: tw0, tc0, tw_it
@@ -166,8 +189,7 @@ contains
       call make_radmesh(inp%cls(ic)%z, inp%cls(ic)%sws, 0.012_dp, cr(ic)%mesh, c)
       n = cr(ic)%mesh%n
       allocate (cr(ic)%v(n, nsp), cr(ic)%nrad(n, nsp))
-      alpha_sp(:, ic) = inp%alpha_scale * alpha_from_sigma(inp%sigma, inp%cls(ic)%sws / avw)
-      if (inp%std_alpha) alpha_sp(:, ic) = inp%alpha_scale * standard_alpha()
+      alpha_sp(:, ic) = class_alpha(inp, ic, avw)
     end do
     allocate (cls(cell%nat))
     do ia = 1, cell%nat
@@ -345,7 +367,11 @@ contains
           xout(offx(ic) + (s - 1) * n + 1) = xout(offx(ic) + (s - 1) * n + 2)
           do l = 0, 2
             ratio = cr(ic)%q(1, l, s) / max(cr(ic)%q(0, l, s), 1.0e-6_dp)
-            xout(offx(ic) + n * nsp + 3 * (s - 1) + l + 1) = enu(l, s, ic) + 0.7_dp * ratio
+            ! the E_nu target is held in the window of this potential, as E_nu itself is below: a target under the floor then
+            ! leaves a vanishing residual at the floor (a fixed point), not a residual that never closes
+            etgt = enu(l, s, ic) + 0.7_dp * ratio
+            lmv = clamp_enu(cr(ic)%mesh, cr(ic)%v(:, s), l, inp%cls(ic)%nvl(l) - l - 1, inp%cls(ic)%z, c, etgt)
+            xout(offx(ic) + n * nsp + 3 * (s - 1) + l + 1) = etgt
           end do
         end do
         deallocate (ntot, vh, exc, vxc, rho)
@@ -399,7 +425,7 @@ contains
         end do
         if (nsp == 1) hubv(2, ic) = hubv(1, ic)
       end do
-      res%nclamp = 0
+      res%nclamp = 0; res%nfloor = 0
       do ic = 1, ncl
         n = cr(ic)%mesh%n
         do s = 1, nsp
@@ -412,9 +438,13 @@ contains
           do l = 0, 2
             ii = offx(ic) + n * nsp + 3 * (s - 1) + l + 1
             enu(l, s, ic) = xin(ii) + max(-inp%denumax, min(inp%denumax, xnext(ii) - xin(ii)))
-            if (clamp_enu(cr(ic)%mesh, cr(ic)%v(:, s), l, inp%cls(ic)%nvl(l) - l - 1, inp%cls(ic)%z, c, enu(l, s, ic))) then
-              res%nclamp = res%nclamp + 1; res%nclamp_run = res%nclamp_run + 1
-              if (vb) print '(a,i0,a,i0,a,i0,a,f9.5)', '    E_nu outside its band window: class ', ic, ' spin ', s, ' l ', l, ' -> ', enu(l, s, ic)
+            if (clamp_enu(cr(ic)%mesh, cr(ic)%v(:, s), l, inp%cls(ic)%nvl(l) - l - 1, inp%cls(ic)%z, c, enu(l, s, ic), cside)) then
+              if (cside > 0) then
+                res%nclamp = res%nclamp + 1; res%nclamp_run = res%nclamp_run + 1
+                if (vb) print '(a,i0,a,i0,a,i0,a,f9.5)', '    E_nu above its band window: class ', ic, ' spin ', s, ' l ', l, ' -> ', enu(l, s, ic)
+              else
+                res%nfloor = res%nfloor + 1
+              end if
             end if
           end do
         end do
@@ -440,8 +470,10 @@ contains
       end if
       if (dv < inp%tol .and. it > 3) then; res%converged = (res%nclamp == 0); exit; end if
     end do
-    if (res%nclamp > 0 .and. vb) print '(a,i0,a)', '  WARNING: E_nu held at its band window in the last iteration (', res%nclamp, &
+    if (res%nclamp > 0 .and. vb) print '(a,i0,a)', '  WARNING: E_nu held at the top of its band window in the last iteration (', res%nclamp, &
       ' channels): not a fixed point, the result depends on the window margin'
+    if (res%nfloor > 0 .and. vb) print '(a,i0,a)', '  note: E_nu held at the floor of its band window, D_l = l (', res%nfloor, &
+      ' channels in the last iteration; a fixed point by convention)'
     call xc_finalize(xf)
     ! final parameters at converged potential and E_nu
     do ic = 1, ncl
@@ -463,6 +495,9 @@ contains
 
   !> Free-atom (all electrons) potential interpolated onto the class sphere mesh; spin-split with zeta0;
   !> E_nu from the atomic valence eigenvalues.
+  !> Without free-atom shells the start is the screened nucleus -2Z/r exp(-r Z^(1/3) / 2) - 0.5 Ry, with E_nu = -0.4 Ry.  An empty
+  !> sphere (z = 0) has an empty shell list: it has no electrons of its own and no free atom.  Its start is the constant -0.5 Ry,
+  !> without spin splitting.  The neighbours fill the sphere in the first iteration.
   subroutine atomic_start(inp, ic, m, c, xf, nsp, v, enu)
     type(asa_input_t), intent(in) :: inp
     integer, intent(in) :: ic, nsp
@@ -473,9 +508,12 @@ contains
     type(atom_result_t) :: at
     real(dp), allocatable :: rho(:), e0(:), v0(:), eu(:), vu(:), vd(:)
     integer :: k, n, ish, s
+    logical :: no_atom
     n = m%n
     enu = -0.4_dp
-    if (.not. allocated(inp%cls(ic)%atom_shells)) then
+    no_atom = .not. allocated(inp%cls(ic)%atom_shells)
+    if (.not. no_atom) no_atom = size(inp%cls(ic)%atom_shells) == 0
+    if (no_atom) then
       do k = 2, n
         v(k, 1) = -2.0_dp * inp%cls(ic)%z / m%r(k) * exp(-m%r(k) * inp%cls(ic)%z**(1.0_dp / 3.0_dp) / 2.0_dp) - 0.5_dp
       end do
@@ -715,8 +753,7 @@ contains
     ncl = size(inp%cls); nsp = inp%nspin; avw = cell%w * inp%alat
     allocate (alpha_sp(0:2, ncl), pps(ncl, nsp), olc(0:2, ncl, nsp), pa(0:2, ncl, nsp))
     do ic = 1, ncl
-      alpha_sp(:, ic) = inp%alpha_scale * alpha_from_sigma(inp%sigma, inp%cls(ic)%sws / avw)
-      if (inp%std_alpha) alpha_sp(:, ic) = inp%alpha_scale * standard_alpha()
+      alpha_sp(:, ic) = class_alpha(inp, ic, avw)
       do s = 1, nsp
         do l = 0, 2
           pps(ic, s)%enu(l) = res%cls(ic)%pp(l, s)%enu; pps(ic, s)%c(l) = res%cls(ic)%pp(l, s)%c

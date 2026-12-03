@@ -39,7 +39,10 @@ contains
       type is (toml_table)
         nullify (to)
         if (associated(vo)) then
-          select type (vo); type is (toml_table); to => vo; end select
+          select type (vo)                   ! one statement per line: ifort 2021 rejects the one-line form
+          type is (toml_table)
+            to => vo
+          end select
         end if
         if (len(text) > 0) call add('')
         call add('[' // keys(i)%key // ']')

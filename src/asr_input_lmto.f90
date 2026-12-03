@@ -36,6 +36,9 @@ module asr_input_lmto
     real(dp) :: cell_vec(3, 3) = 0.0_dp                !! lattice = "cell": columns a1, a2, a3 (alat units)
     real(dp), allocatable :: site_pos(:, :)            !! (3, nsite), Cartesian, alat units
     integer, allocatable :: site_sp(:)                 !! species index of each site
+    !> ASA sphere radius of each site (Bohr), space filling (asr_driver, fill_spheres).  The sites of one class share it.  Not
+    !> allocated: equal spheres (lattice = "b2": the radii of ratio)
+    real(dp), allocatable :: site_rad(:)
     logical :: site_classes = .false.
   end type lmto_input_t
 end module asr_input_lmto

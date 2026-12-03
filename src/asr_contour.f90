@@ -9,7 +9,15 @@ module asr_contour
   use asr_kinds, only: dp, pi
   implicit none
   private
-  public :: contour_nodes, contour_nodes_closed, contour_moment, contour_nodes_fermi, fermi_npole, fermi_nodes_count, gauss_legendre
+  public :: contour_nodes, contour_nodes_closed, contour_moment, contour_nodes_fermi, fermi_npole, fermi_nodes_count, gauss_legendre, &
+            contour_nodes_fermi_dos, fermi_dos_nodes_count, sommerfeld_t0, thermal_dos_check, thermal_depth_cuts, thermal_dos_rtol
+
+  !> Depth check of the thermal DOS: D_T is evaluated with the chains cut by these numbers of steps (0 = full depth).  At small
+  !> 4 pi m kT / W the Matsubara points are not resolved, and D_T then swings with the depth (by far more than D).  The span
+  !> 0..8 covers half a period of the swing seen at 48 to 72 steps.
+  integer, parameter :: thermal_depth_cuts(3) = [0, 4, 8]
+  !> E_0 counts as reliable when D_T of all depths is positive and their spread is below this fraction of D_T (full depth)
+  real(dp), parameter :: thermal_dos_rtol = 0.05_dp
 
 contains
 
@@ -119,6 +127,63 @@ contains
       if (real(t) < -600.0_dp) then; fermi_c = (1.0_dp, 0.0_dp); else; fermi_c = 1.0_dp / (exp(t) + 1.0_dp); end if
     end function fermi_c
   end subroutine contour_nodes_fermi
+
+  !> Number of nodes of contour_nodes_fermi_dos: n_line on the line, two per Matsubara pole.
+  pure integer function fermi_dos_nodes_count(npole, n_line)
+    integer, intent(in) :: npole, n_line
+    fermi_dos_nodes_count = n_line + 2 * npole
+  end function fermi_dos_nodes_count
+
+  !> Thermally broadened DOS at mu (Sommerfeld T -> 0 correction of the energy, asr_class_scf::dos_thermal):
+  !>   D_T(mu) = int (-df/dE) n(E) dE  =  -(1/pi) Im sum_j w(j) h(z(j))      (h analytic in the upper half plane).
+  !> -df/dE = f (1 - f) / kT decays on both sides, so the contour needs no vertical leg.  Path: the line Im z = Gamma =
+  !> 2 npole pi kT from mu - 16 kT to mu + 16 kT (n_line Gauss-Legendre nodes; -df/dE is real there, as f is).  The npole
+  !> Matsubara points z_n = mu + i (2n+1) pi kT below it are double poles of -df/dz (residue -kT h'(z_n)).  They enter as a
+  !> central difference h'(z_n) ~ [h(z_n + d) - h(z_n - d)] / (2 d), d = 1e-3 pi kT (relative error ~1e-6 for a smooth h;
+  !> h must then be free of noise at that scale: the caller runs the chains at full depth).  The window +-16 kT misses
+  !> 2 f(16 kT) ~ 2e-7 of the weight.
+  subroutine contour_nodes_fermi_dos(mu, kt, npole, n_line, z, w)
+    real(dp), intent(in) :: mu, kt
+    integer, intent(in) :: npole, n_line
+    complex(dp), intent(out) :: z(:), w(:)
+    real(dp) :: xl(n_line), wl(n_line), gam, lo, hi, x, d, f
+    integer :: j, k
+    gam = 2.0_dp * npole * pi * kt
+    d = 1.0e-3_dp * pi * kt
+    call gauss_legendre(n_line, xl, wl)
+    lo = mu - 16.0_dp * kt; hi = mu + 16.0_dp * kt
+    k = 0
+    do j = 1, n_line
+      k = k + 1; x = 0.5_dp * (lo + hi) + 0.5_dp * (hi - lo) * xl(j); z(k) = cmplx(x, gam, dp)
+      f = 1.0_dp / (exp(min(600.0_dp, (x - mu) / kt)) + 1.0_dp)
+      w(k) = 0.5_dp * (hi - lo) * wl(j) * f * (1.0_dp - f) / kt
+    end do
+    do j = 0, npole - 1                                ! 2 pi i Res = -2 pi i kT h'(z_n)
+      k = k + 1; z(k) = cmplx(mu + d, (2 * j + 1) * pi * kt, dp); w(k) = cmplx(0.0_dp, -pi * kt / d, dp)
+      k = k + 1; z(k) = cmplx(mu - d, (2 * j + 1) * pi * kt, dp); w(k) = cmplx(0.0_dp, pi * kt / d, dp)
+    end do
+  end subroutine contour_nodes_fermi_dos
+
+  !> Energy at T = 0 from the energy at Fermi temperature kT with the electron count fixed (Sommerfeld):
+  !>   E(T) = E_0 + (pi^2 / 6) (kT)^2 D(mu) + O(T^4),
+  !> D the DOS at the chemical potential (states per energy, all spins).  For a self-consistent Kohn-Sham energy the same
+  !> holds: E is stationary in the density, so the O(T^2) change of the density enters at O(T^4).  D_T(mu) (thermally
+  !> broadened, contour_nodes_fermi_dos) differs from D(mu) by O(T^2), which again enters at O(T^4).
+  pure real(dp) function sommerfeld_t0(e_t, kt, dos_t) result(e0)
+    real(dp), intent(in) :: e_t, kt, dos_t
+    e0 = e_t - pi**2 / 6.0_dp * kt**2 * dos_t
+  end function sommerfeld_t0
+
+  !> Reliability of E_0 from D_T at the depths thermal_depth_cuts (dts(1) at full depth): dt = dts(1), spread = max - min,
+  !> de0 = (pi^2/6) (kT)^2 spread (the depth uncertainty of E_0), ok = all D_T > 0 and spread <= thermal_dos_rtol dt.
+  pure subroutine thermal_dos_check(dts, kt, dt, spread, de0, ok)
+    real(dp), intent(in) :: dts(:), kt
+    real(dp), intent(out) :: dt, spread, de0
+    logical, intent(out) :: ok
+    dt = dts(1); spread = maxval(dts) - minval(dts)
+    de0 = pi**2 / 6.0_dp * kt**2 * spread
+    ok = all(dts > 0.0_dp) .and. spread <= thermal_dos_rtol * dt
+  end subroutine thermal_dos_check
 
   !> M_k from G sampled on the contour nodes.
   pure function contour_moment(z, w, g, enu, k) result(m)

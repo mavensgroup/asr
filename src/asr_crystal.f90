@@ -7,7 +7,8 @@ module asr_crystal
   use asr_kinds, only: dp, pi
   implicit none
   private
-  public :: structure_t, structure_init, to_frac, to_cart, same_frac, cell_volume, ws_radius, det3, inv3, in_first_shell
+  public :: structure_t, structure_init, to_frac, to_cart, same_frac, cell_volume, ws_radius, det3, inv3, in_first_shell, fill_spheres, &
+            nearest_atom_distance
 
   !> Tolerance for geometric equality (fractional coordinates and alat units).
   real(dp), parameter, public :: geo_tol = 1.0e-6_dp
@@ -17,6 +18,11 @@ module asr_crystal
   !> ratio: hcp has 12 neighbours at the ideal c/a and only 6 at c/a = 1.62, where the two sets of 6 differ by 0.4 %.  The
   !> first and second shells of sc, bcc, fcc, ideal hcp and NiAs-type structures differ by 15 % or more, so they are unchanged.
   real(dp), parameter, public :: shell_rtol = 0.05_dp
+
+  !> Relative tolerance of the ASA volume condition sum_i (4 pi / 3) S_i^3 = cell volume for sphere radii set by hand.  1e-3 in the
+  !> volume is 3.3e-4 in the radii.  Radii with three decimals in Bohr pass for spheres above 1.5 Bohr, even with rounding errors
+  !> of one sign.  A slip of 0.01 Bohr in one radius of a cell with a few sites fails.
+  real(dp), parameter, public :: sphere_fill_tol = 1.0e-3_dp
 
   type :: structure_t
     real(dp) :: avec(3, 3) = 0.0_dp       !! primitive vectors (columns), alat units
@@ -108,6 +114,54 @@ contains
     type(structure_t), intent(in) :: s
     ws_radius = (3.0_dp * cell_volume(s) / (4.0_dp * pi * real(s%nb, dp)))**(1.0_dp / 3.0_dp)
   end function ws_radius
+
+  !> Largest distance (alat units) from an atom site to its nearest other atom site, periodic images included.  atom(label) marks
+  !> the sublattices with a nucleus (an empty sphere has none).  The kept range of S^alpha must reach this distance.  Otherwise
+  !> some atom has only empty spheres in range, and its hopping to the other atoms is lost (asr_class_scf: range check).
+  !> 0 when there are no atom sites.  Images up to 3 cells in each direction.
+  pure real(dp) function nearest_atom_distance(s, atom) result(dmax)
+    type(structure_t), intent(in) :: s
+    logical, intent(in) :: atom(:)
+    real(dp) :: d, dmin, r(3)
+    integer :: b, c, n1, n2, n3
+    dmax = 0.0_dp
+    do b = 1, s%nb
+      if (.not. atom(s%label(b))) cycle
+      dmin = huge(1.0_dp)
+      do c = 1, s%nb
+        if (.not. atom(s%label(c))) cycle
+        do n3 = -3, 3; do n2 = -3, 3; do n1 = -3, 3
+          r = s%tau(:, c) - s%tau(:, b) + matmul(s%avec, real([n1, n2, n3], dp))
+          d = norm2(r)
+          if (d > geo_tol) dmin = min(dmin, d)
+        end do; end do; end do
+      end do
+      dmax = max(dmax, dmin)
+    end do
+  end function nearest_atom_distance
+
+  !> ASA spheres fill the cell.  r(nb): sphere radii of the basis sites (any length unit); vol: the cell volume in that unit cubed.
+  !> Accepted radii have a volume sum within sphere_fill_tol of vol.  One common factor then scales them to an exact sum.  This
+  !> change is below 3.3e-4 and keeps their ratios.  The result therefore does not depend on the number of digits of the input.
+  !> msg is empty on success.  Otherwise it gives the volume ratio and the factor for a filled cell.
+  subroutine fill_spheres(vol, r, msg)
+    real(dp), intent(in) :: vol
+    real(dp), intent(inout) :: r(:)
+    character(len=:), allocatable, intent(out) :: msg
+    character(len=32) :: b1, b2
+    real(dp) :: f
+    msg = ''
+    if (size(r) < 1 .or. .not. (vol > 0.0_dp)) then; msg = 'fill_spheres: no sites or no cell volume'; return; end if
+    if (any(.not. (r > 0.0_dp))) then; msg = 'every sphere radius must be > 0'; return; end if
+    f = sum(4.0_dp * pi / 3.0_dp * r**3) / vol
+    if (abs(f - 1.0_dp) > sphere_fill_tol) then
+      write (b1, '(f12.6)') f; write (b2, '(f12.6)') f**(-1.0_dp / 3.0_dp)
+      msg = 'the sphere volumes add up to '//trim(adjustl(b1))//' times the cell volume; ASA spheres must fill the cell '// &
+            '(to 0.1 %): scale the radii by '//trim(adjustl(b2))//' or change their ratios'
+      return
+    end if
+    r = r * f**(-1.0_dp / 3.0_dp)
+  end subroutine fill_spheres
 
   pure real(dp) function det3(a)
     real(dp), intent(in) :: a(3, 3)

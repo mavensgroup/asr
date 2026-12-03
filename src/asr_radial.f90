@@ -123,8 +123,9 @@ contains
     ! ---- start at i = 2 : Frobenius leading terms
     r0 = m%r(2); vv = v(2)
     m0 = 1.0_dp + (e - vv) / (c * c)
-    if (m0 > 3.0_dp) then
-      ! relativistic Coulomb region: P = r^s, Q = ((s-1) c^2 / (2Z)) r^s
+    if (m0 > 3.0_dp .and. z > 0.0_dp) then
+      ! relativistic Coulomb region: P = r^s, Q = ((s-1) c^2 / (2Z)) r^s.  Only with a nucleus.  For z = 0 the potential is
+      ! finite at the origin, and the Frobenius start below is exact to first order.
       s = sqrt(real(l * (l + 1), dp) + 1.0_dp - (2.0_dp * z / c)**2)
       y(1, 0, 2) = r0**s
       y(2, 0, 2) = (s - 1.0_dp) * c * c / (2.0_dp * z) * r0**s

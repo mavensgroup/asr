@@ -28,7 +28,7 @@ tail -2 asr.out          # the status line
 | *(banner)* | Program version, git revision and whether the working tree had changes, compiler and flags, start time, host, process id, MPI ranks and OpenMP threads, input file and its fingerprint, working directory, units and conversions |
 | `input` | Every input key the run used, with its value, in TOML form. Keys that are not in the input file carry the mark `# default`. Sections that the chosen method does not read are left out. The block is valid TOML: saved to a file, it reruns the same calculation. |
 | `method` | Hamiltonian and route, basis, XC functional; for the recursion: levels, recursion steps, rank, the radius of the site cluster, augmented-space nodes per sublattice, screening \(\alpha\), terminator, the occupation contour (nodes, Matsubara poles, \(kT\), bottom, \(E_F\) probe \(\eta\)), electrostatics and the screening model; for k-space: screening \(\sigma\) and the Brillouin-zone integration; mixing and the convergence criterion |
-| `structure` | Lattice, lattice constant (Bohr and Å), decoration cell or primitive vectors, sphere radius, volume per site, the sublattices with their species and concentrations, or the atoms with positions (k-space) |
+| `structure` | Lattice, lattice constant (Bohr and Å), decoration cell or primitive vectors, sphere radius (or one per sublattice, with \(S/w\) and the volume shares), volume per site, the sublattices with their species and concentrations, or the atoms with positions (k-space) |
 | `short-range order` | Only with `[[sro]]`: the conditional probabilities \(P(j\mid i)\), the Warren-Cowley \(\alpha_{ij}\), the screening modes (eigenvalue of \(\hat A\), \(\Gamma=\delta q/\delta b\), the first-shell value, \(F\) in Ry/e, "infinite" for a fully clustered mode) and the drive \(u\) |
 | `SCF history` | One line per iteration: \(E_{tot}\), its change, \(dV\), the largest change of \(E_\nu\), \(E_F\), the number of \(E_F\) passes and the wall time. Then per component the moment and the net charge per iteration, in blocks of columns. |
 | `total energy` | The terms of \(E_{tot}\) (see below) per site, and per component for alloys |
@@ -62,6 +62,21 @@ The status line is one of
 The total energy has the Kohn-Sham form: the output density in the input potential.
 The Fermi smearing entropy is not included. The report lists its terms; their sum is
 \(E_{tot}\) to rounding.
+
+With `fermi_kt` > 0 the occupations follow a Fermi function. This raises the energy by
+\(\tfrac{\pi^2}{6}(kT)^2 D(E_F)\) at a fixed electron count. The report therefore adds
+\(E_{tot}\) at \(T = 0\):
+
+\[
+E_0 = E_{tot} - \frac{\pi^2}{6}(kT)^2 D_T(E_F) .
+\]
+
+\(D_T\) is the thermally broadened DOS at \(E_F\) per site. Its error and the error of
+\(E_0\) are of order \(T^4\). Use \(E_0\) for energy differences between runs
+([Recursion and terminators](theory/recursion.html), Fermi temperature and resolution).
+The report also gives the spread of \(D_T\) over the depths \(m\), \(m-4\) and \(m-8\) and the resulting
+uncertainty of \(E_0\). A spread above 5 % of \(D_T\) marks \(E_0\) as unreliable. The chains then do not resolve the
+Matsubara points. Raise `fermi_kt` or the number of steps.
 
 | Term | Formula |
 |---|---|
@@ -123,12 +138,24 @@ band values: they leave out the electron-phonon and the Stoner enhancement.
 | Check | Limit | Status when not met |
 |---|---|---|
 | SCF converged (\(dV\)) | `tolerance` | `FAIL` |
-| \(E_\nu\) held at its band window, last iteration / whole run | 0 in the last iteration | `FAIL` |
+| \(E_\nu\) held at the top of its band window, last iteration / whole run | 0 in the last iteration | `FAIL` |
+| \(E_\nu\) at the floor \(D_l = l\), last iteration (printed only when nonzero) | none | `info` |
 | non-causal contour values (\(-\mathrm{Im}\,G \le 0\)), recursion | 0 | `WARN` |
 | valence weight below the contour bottom, first / final potential, recursion | \(10^{-3}\) e | `WARN` |
 | cell charge residual, recursion | \(10^{-3}\) e per site | `WARN` |
+| kept \(S^\alpha\) range against the longest nearest atom-atom bond (`alat`), recursion | range ≥ bond | `WARN` |
+| thermal DOS spread over the depths \(m\), \(m-4\), \(m-8\) relative to \(D_T\), recursion with `fermi_kt` > 0 | 0.05 | `WARN` |
 | band energy from the moments against the eigenvalue sum, k-space | \(10^{-5}\) Ry | `WARN` |
 | recursion depth used, terminator fallbacks, Anderson restarts, \(E_F\) passes | none | `info` |
+
+The band window of a channel runs from the floor, where the logarithmic derivative is \(D_l = l\), to 5 % below the band top.
+The SCF keeps \(E_\nu\) inside it.
+It also keeps the \(E_\nu\) target inside it, at the potential of the same iteration.
+So a channel whose centre of gravity lies under the floor converges with \(E_\nu\) at the floor.
+This is a convention: Questaal applies the same floor to the fractional part of \(P_l\).
+It occurs in the nodeless channels of empty spheres, whose weight comes from the tails of the neighbours' states.
+A channel held at the top margin is not a fixed point, and the run is reported as not converged.
+The JSON key `nfloor_last` counts the channels at the floor.
 
 ## The summary `asr.json`
 
@@ -143,11 +170,13 @@ the text report. Numbers carry the full double precision; units are in the key n
 | `method` | route, levels, recursion steps, rank, spin, XC |
 | `status` | `converged`, `iterations`, `warnings` (the list of the report) |
 | `fermi_energy_ry`, `total_energy_ry_per_site` | \(E_F\), \(E_{tot}\) |
+| `total_energy_t0_ry_per_site`, `dos_ef_thermal_per_site_per_ry` | \(E_0\) at \(T = 0\) and \(D_T(E_F)\); recursion runs with `fermi_kt` > 0 only |
+| `dos_ef_thermal_spread_per_site_per_ry`, `total_energy_t0_depth_uncertainty_ry_per_site`, `total_energy_t0_reliable` | spread of \(D_T\) over the depths \(m\), \(m-4\), \(m-8\); the resulting uncertainty of \(E_0\); `false` when the spread exceeds 5 % or a \(D_T\) is negative |
 | `energy_terms_ry_per_site` | the terms of \(E_{tot}\) |
 | `components` | per component: label, species, sublattice, \(Z\), concentration, weight, net charge, moment, s/p/d occupations, s/p/d DOS at \(E_F\), energy terms; with +U also `hubbard` (`ueff_ry`, `shift_ry` and `nd_e` per spin) |
 | `dos_ef_per_site_per_ry` | \(N(E_F)\) per site |
 | `history` | per iteration: `etot_ry`, `dv_ry`, `ef_ry`, `npass`, `wall_s` |
-| `checks` | non-causal values, contour values, weight below the contour (first, final), \(E_\nu\) clamps (last, run), cell charge residual |
+| `checks` | non-causal values, the longest nearest atom-atom bond `atom_bond_alat` and `range_reaches_atom_bond`, contour values, weight below the contour (first, final), \(E_\nu\) clamps (last, run), cell charge residual |
 | `spectral` | only with `[spectral]`: file, k points, energies, \(\eta\), `rmax`, window, chain steps, target sites and the built-in checks |
 | `epi` | only with `[epi]`: file, path points, `symmetric`, `energy_block`, the weight below the contour bottom, and per pair type the data of the report with `u_band_ry` and `u_es_ry` (Ry, full precision) |
 | `timing_s` | total wall and CPU time, wall time per part |

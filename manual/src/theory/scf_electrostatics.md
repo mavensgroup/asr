@@ -21,7 +21,9 @@ potentials V_p(r)  ──▶  radial solver  ──▶  φ, φ̇, φ̈  ──�
   ([[asr_atom]]) is used for the starting potential and as a validation
   of the radial/Poisson/XC stack.
 * **Hartree.** Poisson solve with a neutral-sphere boundary (`poisson_hartree` in
-  [[asr_atom]]); the net charge adds the Madelung shift.
+  [[asr_atom]]); the net charge adds the Madelung shift. The solve runs on the radial mesh of each sphere, which ends at
+  its own radius \(S_i\) (equal spheres, or one radius per sublattice: [Sphere radii](../input/structure.html#sphere-radii)),
+  so the self term \(2q_i/S_i\) is that of its own sphere. The Madelung matrix depends on the positions only.
 * **xc.** libxc through its C ABI ([[asr_xc]]); LDA and PBE GGA, spin
   polarised. Densities in e/bohr³, results in Ry. GGA on a spherical
   density uses \(\sigma=(dn/dr)^2\) and

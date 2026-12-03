@@ -66,6 +66,7 @@ module asr_report
   type :: rep_sublattice_t
     character(len=16) :: name = ''
     real(dp) :: frac = 1.0_dp
+    real(dp) :: sws = 0.0_dp               !! ASA sphere radius of its sites (Bohr)
     integer :: nspec = 0
     character(len=8), allocatable :: species(:)
     real(dp), allocatable :: conc(:)
@@ -222,8 +223,9 @@ module asr_report
     real(dp) :: cell_vol = 0.0_dp         !! Bohr^3
     integer :: period = 1
     integer :: nsite = 1
-    real(dp) :: sws_avg = 0.0_dp
+    real(dp) :: sws_avg = 0.0_dp          !! average WS radius w (Bohr): cell volume per site
     logical :: is_space_filling = .true.
+    logical :: equal_spheres = .true.     !! recursion: every sphere has the radius w; otherwise one radius per sublattice (sub%sws)
     integer :: nsub = 0
     type(rep_sublattice_t), allocatable :: sub(:)
     integer :: nat = 0
@@ -244,6 +246,14 @@ module asr_report
     ! Energy breakdown (hubbard: some component has +U; then the et_hubbard term is reported)
     logical :: hubbard = .false.
     real(dp) :: etot = 0.0_dp
+    !> Fermi contour (recursion, fermi_kt > 0): etot_t0 = etot - (pi^2/6) (kT)^2 D_T(E_F), the energy at T = 0 to O(T^4);
+    !> dos_thermal = D_T(E_F) per site (states/Ry).  thermal_on: both were computed.  dos_thermal_spread, etot_t0_err, t0_ok:
+    !> the depth check of D_T (asr_contour::thermal_dos_check); t0_ok false: E_0 is unreliable.
+    logical :: thermal_on = .false., t0_ok = .true.
+    !> recursion: atom_nn = largest distance from an atom site to its nearest atom site (alat); range_ok = s_range reaches it
+    real(dp) :: atom_nn = 0.0_dp
+    logical :: range_ok = .true.
+    real(dp) :: etot_t0 = 0.0_dp, dos_thermal = 0.0_dp, dos_thermal_spread = 0.0_dp, etot_t0_err = 0.0_dp
     real(dp) :: eterm(n_et) = 0.0_dp
     real(dp), allocatable :: ecomp(:, :)        !! (n_et, ncomp)
 
@@ -255,6 +265,7 @@ module asr_report
 
     ! Diagnostics
     integer :: nclamp = 0, nclamp_run = 0
+    integer :: nfloor = 0                  !! E_nu channels held at the floor D_l = l (a fixed point by convention)
     integer :: nnoncausal = 0, nnode = 0
     real(dp) :: wbelow1 = 0.0_dp, wbelow = 0.0_dp, wbelow_lim = 1.0e-3_dp
     logical :: below_ok = .true.
@@ -611,12 +622,12 @@ contains
         call wline(u, line)
       end do
       call kv(u, 'sites per cell', trim(itoa(r%nsite)))
-      call kv(u, 'sphere radius S', trim(ftoa(r%sws_avg, 6)) // ' Bohr  (equal spheres, space filling)')
+      call sphere_kv()
       vsite = r%cell_vol / real(max(1, r%nsite), dp)
       call kv(u, 'volume per site', trim(ftoa(vsite, 5)) // ' Bohr^3  (' // trim(ftoa(vsite * bohr_to_ang**3, 5)) // ' Angstrom^3)')
     else
       call kv(u, 'decoration cell', trim(itoa(r%period)) // '^3 conventional cubes;  sites ' // trim(itoa(r%nsite)))
-      call kv(u, 'sphere radius S', trim(ftoa(r%sws_avg, 6)) // ' Bohr  (equal spheres, space filling)')
+      call sphere_kv()
       vsite = r%cell_vol / real(max(1, r%nsite), dp)
       call kv(u, 'volume per site', trim(ftoa(vsite, 5)) // ' Bohr^3  (' // trim(ftoa(vsite * bohr_to_ang**3, 5)) // ' Angstrom^3)')
     end if
@@ -640,6 +651,20 @@ contains
         end if
         call wline(u, line)
       end do
+      if (.not. r%equal_spheres) then
+        call wline(u, '')
+        call wline(u, ' sublattice      S [Bohr]       S / w    sphere volume / cell volume')
+        call wline(u, ' ' // repeat('-', 69))
+        vsph = 0.0_dp
+        do k = 1, size(r%sub)
+          vsph = vsph + r%sub(k)%frac * (r%sub(k)%sws / r%sws_avg)**3
+          write (line, '(1x,a10,f14.5,f12.5,f18.5)') r%sub(k)%name, r%sub(k)%sws, r%sub(k)%sws / r%sws_avg, &
+            r%sub(k)%frac * (r%sub(k)%sws / r%sws_avg)**3
+          call wline(u, line)
+        end do
+        write (line, '(1x,a10,26x,f18.5)') 'sum       ', vsph
+        call wline(u, line)
+      end if
     end if
 
     if (allocated(r%sites) .and. r%nat > 0) then
@@ -652,6 +677,16 @@ contains
         call wline(u, line)
       end do
     end if
+  contains
+    !> the sphere radius line of the recursion: one radius, or one per sublattice (table below the sublattices)
+    subroutine sphere_kv()
+      if (r%equal_spheres) then
+        call kv(u, 'sphere radius S', trim(ftoa(r%sws_avg, 6)) // ' Bohr  (equal spheres, space filling)')
+      else
+        call kv(u, 'sphere radius S', 'per sublattice (below), space filling;  average w ' // &
+                trim(ftoa(r%sws_avg, 6)) // ' Bohr')
+      end if
+    end subroutine sphere_kv
   end subroutine rep_structure
 
   !> Section 4.5: Short-range order (only with [[sro]]): P(j|i) and Warren-Cowley alpha in blocks of 7 species, then the
@@ -854,6 +889,15 @@ contains
     call wline(u, ' ' // repeat('-', 67))
     write (buf, '(f22.8)') r%etot
     call wline(u, ' ' // lj('total energy E_tot', 46) // buf(1:22))
+    if (r%thermal_on) then
+      write (buf, '(f22.8)') r%etot_t0
+      call wline(u, ' ' // lj('E_tot at T = 0: E_tot - (pi^2/6) (kT)^2 D_T', 46) // buf(1:22))
+      call wline(u, ' Fermi smearing kT ' // trim(ftoa(r%fermi_kt * 1000.0_dp, 3)) // ' mRy; thermal DOS D_T(E_F) ' // &
+                 trim(ftoa(r%dos_thermal, 4)) // ' states/site/Ry (Sommerfeld, error O(T^4))')
+      call wline(u, ' D_T spread over the depths m, m-4, m-8 ' // trim(ftoa(r%dos_thermal_spread, 4)) // &
+                 ' states/site/Ry; depth uncertainty of E_0 ' // trim(esf(r%etot_t0_err, 2)) // ' Ry/site')
+      if (.not. r%t0_ok) call wline(u, ' E_tot at T = 0 is unreliable: D_T depends on the depth (raise fermi_kt or the steps)')
+    end if
 
     if (.not. (allocated(r%ecomp) .and. r%ncomp > 1)) return
     call wline(u, '')
@@ -1038,6 +1082,7 @@ contains
 
     if (r%nclamp == 0) then; st = 'OK'; else; st = 'FAIL'; end if
     call wcheck(u, 'E_nu held at its window, last / whole run', trim(itoa(r%nclamp)) // ' / ' // trim(itoa(r%nclamp_run)), '0', st)
+    if (r%nfloor > 0) call wcheck(u, 'E_nu at the floor D_l = l, last iteration', trim(itoa(r%nfloor)), 'info', 'OK')
 
     if (trim(r%method) == 'kspace') then
       if (abs(r%eband - r%sumev) <= 1.0e-5_dp) then; st = 'OK'; else; st = 'WARN'; end if
@@ -1050,6 +1095,14 @@ contains
                   trim(esf(r%wbelow_lim, 1)) // ' e', st)
       if (abs(r%qcell) <= 1.0e-3_dp) then; st = 'OK'; else; st = 'WARN'; end if
       call wcheck(u, 'cell charge residual', trim(esf(r%qcell, 1)) // ' e', '1.0E-03 e', st)
+      if (r%range_ok) then; st = 'OK'; else; st = 'WARN'; end if
+      call wcheck(u, 'kept S^alpha range / nearest atom-atom bond', trim(ftoa(r%s_range, 3)) // ' / ' // &
+                  trim(ftoa(r%atom_nn, 3)) // ' alat', '>= bond', st)
+      if (r%thermal_on) then
+        if (r%t0_ok) then; st = 'OK'; else; st = 'WARN'; end if
+        call wcheck(u, 'thermal DOS spread over depths / D_T', trim(esf(r%dos_thermal_spread / max(abs(r%dos_thermal), &
+                    tiny(1.0_dp)), 1)), '5.0E-02', st)
+      end if
       call wcheck(u, 'recursion depth used, mean', trim(ftoa(r%depth_mean, 2)) // ' of ' // trim(itoa(r%nrec)), '-', 'info')
       call wcheck(u, 'bp tail fallbacks, last iteration', trim(itoa(r%nfall)), '-', 'info')
       call wcheck(u, 'Anderson restarts in the run', trim(itoa(r%mix_nrestart)), '-', 'info')
@@ -1300,6 +1353,13 @@ contains
 
     write (u, '(a,es24.16,a)') '  "fermi_energy_ry": ', r%ef, ','
     write (u, '(a,es24.16,a)') '  "total_energy_ry_per_site": ', r%etot, ','
+    if (r%thermal_on) then
+      write (u, '(a,es24.16,a)') '  "total_energy_t0_ry_per_site": ', r%etot_t0, ','
+      write (u, '(a,es24.16,a)') '  "dos_ef_thermal_per_site_per_ry": ', r%dos_thermal, ','
+      write (u, '(a,es24.16,a)') '  "dos_ef_thermal_spread_per_site_per_ry": ', r%dos_thermal_spread, ','
+      write (u, '(a,es24.16,a)') '  "total_energy_t0_depth_uncertainty_ry_per_site": ', r%etot_t0_err, ','
+      write (u, '(a,a,a)') '  "total_energy_t0_reliable": ', trim(merge('true ', 'false', r%t0_ok)), ','
+    end if
 
     write (u, '(a)') '  "energy_terms_ry_per_site": {'
     do k = 1, nkey
@@ -1315,6 +1375,7 @@ contains
       write (u, '(a,a,a)') '      "species": "', trim(r%comp(p)%species), '",'
       write (u, '(a,a,a)') '      "sublattice": "', trim(r%comp(p)%subname), '",'
       write (u, '(a,f6.1,a)') '      "z": ', r%comp(p)%z, ','
+      write (u, '(a,es24.16,a)') '      "sphere_radius_bohr": ', r%comp(p)%sws, ','
       write (u, '(a,f8.4,a)') '      "concentration": ', r%comp(p)%concentration, ','
       write (u, '(a,f8.4,a)') '      "weight_per_site": ', r%comp(p)%weight_per_site, ','
       write (u, '(a,es24.16,a)') '      "qnet_e": ', r%comp(p)%qnet, ','
@@ -1390,11 +1451,14 @@ contains
 
     write (u, '(a)') '  "checks": {'
     write (u, '(a,i0,a)') '    "nnoncausal": ', r%nnoncausal, ','
+    write (u, '(a,es24.16,a)') '    "atom_bond_alat": ', r%atom_nn, ','
+    write (u, '(a,a,a)') '    "range_reaches_atom_bond": ', trim(merge('true ', 'false', r%range_ok)), ','
     write (u, '(a,i0,a)') '    "nnode": ', r%nnode, ','
     write (u, '(a,es24.16,a)') '    "wbelow_first_e": ', r%wbelow1, ','
     write (u, '(a,es24.16,a)') '    "wbelow_final_e": ', r%wbelow, ','
     write (u, '(a,i0,a)') '    "nclamp_last": ', r%nclamp, ','
     write (u, '(a,i0,a)') '    "nclamp_run": ', r%nclamp_run, ','
+    write (u, '(a,i0,a)') '    "nfloor_last": ', r%nfloor, ','
     write (u, '(a,es24.16)') '    "qcell_e": ', r%qcell
     write (u, '(a)') '  },'
 
@@ -1540,6 +1604,10 @@ contains
     if (r%epi%on .and. .not. r%epi%below_ok) &
       call add('[epi] a path species has states below the contour bottom: the pair tables miss them')
     if (abs(r%qcell) > 1.0e-3_dp) call add('[health checks] cell charge residual above 1.0E-03 e per site')
+    if (trim(r%method) /= 'kspace' .and. .not. r%range_ok) call add('[health checks] cluster_radius misses the nearest '// &
+      'atom-atom bond: some atom hops only to empty spheres within the kept range (raise cluster_radius)')
+    if (r%thermal_on .and. .not. r%t0_ok) call add('[health checks] thermal DOS depends on the recursion depth: E_tot at T = 0 '// &
+                                                   'is unreliable (raise fermi_kt or the steps)')
     if (trim(r%method) == 'kspace' .and. abs(r%eband - r%sumev) > 1.0e-5_dp) &
       call add('[health checks] band energy from the moments differs from the eigenvalue sum')
     allocate (w(n))
