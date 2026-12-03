@@ -20,7 +20,16 @@ there is no size to converge. The key `supercell` of earlier versions is read an
 | `recursion_steps` | `0` | Lanczos steps; `0` = `levels`; otherwise ≥ `levels` |
 | `rank` | `1` | Maximum number of simultaneously flipped sites in an augmented-space state (≥ 0). Sites beyond are an average medium. Rank 2 is a refinement; for soft-moment alloys it changes moments by several percent ([Convergence](../guides/convergence.html)) |
 | `flip_radius` | `99` | Only sites within this distance may flip |
-| `cluster_radius`, `inversion_radius` | `1.2`, `0.0` | Real-space cluster for the structure constants and for their inversion (in `alat`; `0.0` keeps `cluster_radius`) |
+| `cluster_radius`, `inversion_radius` | `1.2`, `0.0` | Real-space cluster for the structure constants and for their inversion (in `alat`; `0.0` keeps `cluster_radius`). See the warning below |
+
+!!! warning "`cluster_radius` on a decorated graph"
+    `cluster_radius` is in units of `alat`, the constant of the graph lattice. A decorated cell with `period = 2` uses
+    a graph of half the conventional constant. The default 1.2 then covers only 0.6 of the conventional constant. Empty
+    spheres on interstitial sites make this worse: the nearest bonds of an atom may all go to empty spheres. Example: fcc Pd
+    with empty spheres on the octahedral sites, on the sc graph of \(a/2\). The Pd-Pd bond is 1.414 `alat` and lies outside
+    1.2. The recursion then had no Pd-Pd hopping, and its energy was off by 57 mRy per site. The run checks this. Every
+    atom must have another atom within `cluster_radius`. Otherwise `asr.out` carries a warning. Set `cluster_radius` to
+    1.2 times the conventional constant, here 2.4. k space does not use this range.
 
 ### Energy integration
 

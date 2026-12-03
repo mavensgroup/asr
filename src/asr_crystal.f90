@@ -7,7 +7,8 @@ module asr_crystal
   use asr_kinds, only: dp, pi
   implicit none
   private
-  public :: structure_t, structure_init, to_frac, to_cart, same_frac, cell_volume, ws_radius, det3, inv3, in_first_shell, fill_spheres
+  public :: structure_t, structure_init, to_frac, to_cart, same_frac, cell_volume, ws_radius, det3, inv3, in_first_shell, fill_spheres, &
+            nearest_atom_distance
 
   !> Tolerance for geometric equality (fractional coordinates and alat units).
   real(dp), parameter, public :: geo_tol = 1.0e-6_dp
@@ -113,6 +114,31 @@ contains
     type(structure_t), intent(in) :: s
     ws_radius = (3.0_dp * cell_volume(s) / (4.0_dp * pi * real(s%nb, dp)))**(1.0_dp / 3.0_dp)
   end function ws_radius
+
+  !> Largest distance (alat units) from an atom site to its nearest other atom site, periodic images included.  atom(label) marks
+  !> the sublattices with a nucleus (an empty sphere has none).  The kept range of S^alpha must reach this distance.  Otherwise
+  !> some atom has only empty spheres in range, and its hopping to the other atoms is lost (asr_class_scf: range check).
+  !> 0 when there are no atom sites.  Images up to 3 cells in each direction.
+  pure real(dp) function nearest_atom_distance(s, atom) result(dmax)
+    type(structure_t), intent(in) :: s
+    logical, intent(in) :: atom(:)
+    real(dp) :: d, dmin, r(3)
+    integer :: b, c, n1, n2, n3
+    dmax = 0.0_dp
+    do b = 1, s%nb
+      if (.not. atom(s%label(b))) cycle
+      dmin = huge(1.0_dp)
+      do c = 1, s%nb
+        if (.not. atom(s%label(c))) cycle
+        do n3 = -3, 3; do n2 = -3, 3; do n1 = -3, 3
+          r = s%tau(:, c) - s%tau(:, b) + matmul(s%avec, real([n1, n2, n3], dp))
+          d = norm2(r)
+          if (d > geo_tol) dmin = min(dmin, d)
+        end do; end do; end do
+      end do
+      dmax = max(dmax, dmin)
+    end do
+  end function nearest_atom_distance
 
   !> ASA spheres fill the cell.  r(nb): sphere radii of the basis sites (any length unit); vol: the cell volume in that unit cubed.
   !> Accepted radii have a volume sum within sphere_fill_tol of vol.  One common factor then scales them to an exact sum.  This

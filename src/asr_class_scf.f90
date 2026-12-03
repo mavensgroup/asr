@@ -67,7 +67,7 @@ module asr_class_scf
   use asr_augblk, only: blk_work_t, blk_work_init, blk_nbmax
   use asr_chain, only: ed_depth_tol, ed_nchain, ed_nlev, ed_nfall, ed_tail, chain_teams, chain_vec_par
   !$ use omp_lib, only: omp_get_max_threads, omp_set_num_threads, omp_get_max_active_levels, omp_set_max_active_levels
-  use asr_crystal, only: structure_t, ws_radius, in_first_shell
+  use asr_crystal, only: structure_t, ws_radius, in_first_shell, nearest_atom_distance, geo_tol
   use asr_crystal_symmetry, only: symop_t, space_group, is_monomial, orbital_matrix, orbital_groups, reduction_ops
   use asr_crystal_graph, only: crystal_graph_t, crystal_graph, graph_site_ops
   use asr_lmto_alloy, only: structure_blocks
@@ -176,6 +176,10 @@ module asr_class_scf
     !> asr_contour::thermal_dos_check (the Matsubara points are resolved).
     real(dp) :: dos_thermal = 0.0_dp, etot_t0 = 0.0_dp, dos_thermal_spread = 0.0_dp, etot_t0_err = 0.0_dp
     logical :: t0_ok = .true.
+    !> range check: atom_nn = largest distance from an atom site to its nearest atom site (alat, asr_crystal::nearest_atom_distance);
+    !> range_ok = the kept S^alpha range (cluster_radius) reaches it
+    real(dp) :: atom_nn = 0.0_dp
+    logical :: range_ok = .true.
     !> contour node values (node, start orbital, component, spin) of the last moment evaluation, and how many of them are not
     !> causal: -Im G <= 0 (edc) or the block -Im G not positive semidefinite (ed3).  A Herglotz function has none.  The
     !> truncated energy-dependent chain can have some (manual/src/theory/energy_dependent.md, causality); the charges then carry the chain error there.
@@ -394,6 +398,17 @@ contains
       if (len(smsg) > 0) error stop smsg
     end do
     call structure_blocks(st, sgr(1)%cg, max(inp%rcl, inp%rinv), alpha, mdl%block, mdl%block0, styp)
+    ! range check: every atom must have another atom within the kept range.  cluster_radius is in units of the graph constant
+    ! alat, which is a / period on a decorated graph; there the default can miss the atom-atom bonds (manual, input/asr).
+    block
+      logical :: atom(st%nlabel)
+      integer :: ka
+      atom = [(any([(pcl(p) == ka .and. inp%spec(psp(p))%z > 0.0_dp, p=1, ncomp)]), ka=1, st%nlabel)]
+      res%atom_nn = nearest_atom_distance(st, atom)
+      res%range_ok = res%atom_nn <= inp%rcl * (1.0_dp + geo_tol)
+      if (vb .and. .not. res%range_ok) print '(a,f7.4,a,f7.4,a)', '  WARNING: cluster_radius ', inp%rcl, &
+        ' alat misses the nearest atom-atom bond (', res%atom_nn, ' alat): raise cluster_radius (manual, input/asr)'
+    end block
     allocate (mdl%c(9, ncomp), mdl%d(9, ncomp), mdl%o(9, ncomp), mdl%e(9, ncomp))
     call edc_setup(mdl, pps(:, 1), alpha, 1, ed)
     allocate (cop(ncls), res%nodes(ncls), zsh(ncls, ncls)); zsh = 0

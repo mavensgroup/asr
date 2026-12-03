@@ -143,6 +143,7 @@ band values: they leave out the electron-phonon and the Stoner enhancement.
 | non-causal contour values (\(-\mathrm{Im}\,G \le 0\)), recursion | 0 | `WARN` |
 | valence weight below the contour bottom, first / final potential, recursion | \(10^{-3}\) e | `WARN` |
 | cell charge residual, recursion | \(10^{-3}\) e per site | `WARN` |
+| kept \(S^\alpha\) range against the longest nearest atom-atom bond (`alat`), recursion | range ≥ bond | `WARN` |
 | thermal DOS spread over the depths \(m\), \(m-4\), \(m-8\) relative to \(D_T\), recursion with `fermi_kt` > 0 | 0.05 | `WARN` |
 | band energy from the moments against the eigenvalue sum, k-space | \(10^{-5}\) Ry | `WARN` |
 | recursion depth used, terminator fallbacks, Anderson restarts, \(E_F\) passes | none | `info` |
@@ -175,7 +176,7 @@ the text report. Numbers carry the full double precision; units are in the key n
 | `components` | per component: label, species, sublattice, \(Z\), concentration, weight, net charge, moment, s/p/d occupations, s/p/d DOS at \(E_F\), energy terms; with +U also `hubbard` (`ueff_ry`, `shift_ry` and `nd_e` per spin) |
 | `dos_ef_per_site_per_ry` | \(N(E_F)\) per site |
 | `history` | per iteration: `etot_ry`, `dv_ry`, `ef_ry`, `npass`, `wall_s` |
-| `checks` | non-causal values, contour values, weight below the contour (first, final), \(E_\nu\) clamps (last, run), cell charge residual |
+| `checks` | non-causal values, the longest nearest atom-atom bond `atom_bond_alat` and `range_reaches_atom_bond`, contour values, weight below the contour (first, final), \(E_\nu\) clamps (last, run), cell charge residual |
 | `spectral` | only with `[spectral]`: file, k points, energies, \(\eta\), `rmax`, window, chain steps, target sites and the built-in checks |
 | `epi` | only with `[epi]`: file, path points, `symmetric`, `energy_block`, the weight below the contour bottom, and per pair type the data of the report with `u_band_ry` and `u_es_ry` (Ry, full precision) |
 | `timing_s` | total wall and CPU time, wall time per part |

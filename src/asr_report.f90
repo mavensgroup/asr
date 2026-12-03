@@ -250,6 +250,9 @@ module asr_report
     !> dos_thermal = D_T(E_F) per site (states/Ry).  thermal_on: both were computed.  dos_thermal_spread, etot_t0_err, t0_ok:
     !> the depth check of D_T (asr_contour::thermal_dos_check); t0_ok false: E_0 is unreliable.
     logical :: thermal_on = .false., t0_ok = .true.
+    !> recursion: atom_nn = largest distance from an atom site to its nearest atom site (alat); range_ok = s_range reaches it
+    real(dp) :: atom_nn = 0.0_dp
+    logical :: range_ok = .true.
     real(dp) :: etot_t0 = 0.0_dp, dos_thermal = 0.0_dp, dos_thermal_spread = 0.0_dp, etot_t0_err = 0.0_dp
     real(dp) :: eterm(n_et) = 0.0_dp
     real(dp), allocatable :: ecomp(:, :)        !! (n_et, ncomp)
@@ -1092,6 +1095,9 @@ contains
                   trim(esf(r%wbelow_lim, 1)) // ' e', st)
       if (abs(r%qcell) <= 1.0e-3_dp) then; st = 'OK'; else; st = 'WARN'; end if
       call wcheck(u, 'cell charge residual', trim(esf(r%qcell, 1)) // ' e', '1.0E-03 e', st)
+      if (r%range_ok) then; st = 'OK'; else; st = 'WARN'; end if
+      call wcheck(u, 'kept S^alpha range / nearest atom-atom bond', trim(ftoa(r%s_range, 3)) // ' / ' // &
+                  trim(ftoa(r%atom_nn, 3)) // ' alat', '>= bond', st)
       if (r%thermal_on) then
         if (r%t0_ok) then; st = 'OK'; else; st = 'WARN'; end if
         call wcheck(u, 'thermal DOS spread over depths / D_T', trim(esf(r%dos_thermal_spread / max(abs(r%dos_thermal), &
@@ -1445,6 +1451,8 @@ contains
 
     write (u, '(a)') '  "checks": {'
     write (u, '(a,i0,a)') '    "nnoncausal": ', r%nnoncausal, ','
+    write (u, '(a,es24.16,a)') '    "atom_bond_alat": ', r%atom_nn, ','
+    write (u, '(a,a,a)') '    "range_reaches_atom_bond": ', trim(merge('true ', 'false', r%range_ok)), ','
     write (u, '(a,i0,a)') '    "nnode": ', r%nnode, ','
     write (u, '(a,es24.16,a)') '    "wbelow_first_e": ', r%wbelow1, ','
     write (u, '(a,es24.16,a)') '    "wbelow_final_e": ', r%wbelow, ','
@@ -1596,6 +1604,8 @@ contains
     if (r%epi%on .and. .not. r%epi%below_ok) &
       call add('[epi] a path species has states below the contour bottom: the pair tables miss them')
     if (abs(r%qcell) > 1.0e-3_dp) call add('[health checks] cell charge residual above 1.0E-03 e per site')
+    if (trim(r%method) /= 'kspace' .and. .not. r%range_ok) call add('[health checks] cluster_radius misses the nearest '// &
+      'atom-atom bond: some atom hops only to empty spheres within the kept range (raise cluster_radius)')
     if (r%thermal_on .and. .not. r%t0_ok) call add('[health checks] thermal DOS depends on the recursion depth: E_tot at T = 0 '// &
                                                    'is unreliable (raise fermi_kt or the steps)')
     if (trim(r%method) == 'kspace' .and. abs(r%eband - r%sumev) > 1.0e-5_dp) &
