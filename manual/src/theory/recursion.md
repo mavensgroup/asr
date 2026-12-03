@@ -183,6 +183,14 @@ With \(W_\mathrm{eff} \approx 1.7\) Ry this gives about 9 mRy at 66 to 72 steps.
 \(10^{-2}\) mRy per site. At 36 steps the rule asks for about 17 mRy. The \(T^4\) remainder is then too large. So the
 energy route `ed3` needs about 65 steps or more for energy differences at this accuracy.
 
+The code checks the resolution itself. It evaluates \(D_T\) at full depth and with the chains cut by 4 and 8 steps.
+\(D_T\) needs the derivative of \(G\) at the Matsubara points, so it is more sensitive to the resolution than the energy
+is. Its spread over the three depths gives the depth uncertainty of \(E_0\), \(\tfrac{\pi^2}{6}(kT)^2\) times the spread.
+\(E_0\) counts as reliable when all three values are positive and the spread stays below 5 % of \(D_T\). Otherwise
+`asr.out` carries a warning. At `fermi_kt` = 0.001 this happens often: a d metal with \(E_F\) on a steep edge of the d
+band gave \(D_T\) between 480 and 1560 states per Ry against 32. The thermal DOS step then costs about 6 % of the
+contour time.
+
 ## Reference methods
 
 Independent of the continued-fraction machinery the code provides:

@@ -1489,6 +1489,7 @@ contains
     rep%ef = res%ef
     rep%etot = res%etot
     rep%thermal_on = inp%ci%fermi_kt > 0.0_dp; rep%etot_t0 = res%etot_t0; rep%dos_thermal = res%dos_thermal
+    rep%dos_thermal_spread = res%dos_thermal_spread; rep%etot_t0_err = res%etot_t0_err; rep%t0_ok = res%t0_ok
     rep%eterm = res%eterm
     if (allocated(res%ecomp)) rep%ecomp = res%ecomp
     if (allocated(res%hist_etot)) rep%hist_etot = res%hist_etot

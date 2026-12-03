@@ -247,9 +247,10 @@ module asr_report
     logical :: hubbard = .false.
     real(dp) :: etot = 0.0_dp
     !> Fermi contour (recursion, fermi_kt > 0): etot_t0 = etot - (pi^2/6) (kT)^2 D_T(E_F), the energy at T = 0 to O(T^4);
-    !> dos_thermal = D_T(E_F) per site (states/Ry).  thermal_on: both were computed.
-    logical :: thermal_on = .false.
-    real(dp) :: etot_t0 = 0.0_dp, dos_thermal = 0.0_dp
+    !> dos_thermal = D_T(E_F) per site (states/Ry).  thermal_on: both were computed.  dos_thermal_spread, etot_t0_err, t0_ok:
+    !> the depth check of D_T (asr_contour::thermal_dos_check); t0_ok false: E_0 is unreliable.
+    logical :: thermal_on = .false., t0_ok = .true.
+    real(dp) :: etot_t0 = 0.0_dp, dos_thermal = 0.0_dp, dos_thermal_spread = 0.0_dp, etot_t0_err = 0.0_dp
     real(dp) :: eterm(n_et) = 0.0_dp
     real(dp), allocatable :: ecomp(:, :)        !! (n_et, ncomp)
 
@@ -890,6 +891,9 @@ contains
       call wline(u, ' ' // lj('E_tot at T = 0: E_tot - (pi^2/6) (kT)^2 D_T', 46) // buf(1:22))
       call wline(u, ' Fermi smearing kT ' // trim(ftoa(r%fermi_kt * 1000.0_dp, 3)) // ' mRy; thermal DOS D_T(E_F) ' // &
                  trim(ftoa(r%dos_thermal, 4)) // ' states/site/Ry (Sommerfeld, error O(T^4))')
+      call wline(u, ' D_T spread over the depths m, m-4, m-8 ' // trim(ftoa(r%dos_thermal_spread, 4)) // &
+                 ' states/site/Ry; depth uncertainty of E_0 ' // trim(esf(r%etot_t0_err, 2)) // ' Ry/site')
+      if (.not. r%t0_ok) call wline(u, ' E_tot at T = 0 is unreliable: D_T depends on the depth (raise fermi_kt or the steps)')
     end if
 
     if (.not. (allocated(r%ecomp) .and. r%ncomp > 1)) return
@@ -1088,6 +1092,11 @@ contains
                   trim(esf(r%wbelow_lim, 1)) // ' e', st)
       if (abs(r%qcell) <= 1.0e-3_dp) then; st = 'OK'; else; st = 'WARN'; end if
       call wcheck(u, 'cell charge residual', trim(esf(r%qcell, 1)) // ' e', '1.0E-03 e', st)
+      if (r%thermal_on) then
+        if (r%t0_ok) then; st = 'OK'; else; st = 'WARN'; end if
+        call wcheck(u, 'thermal DOS spread over depths / D_T', trim(esf(r%dos_thermal_spread / max(abs(r%dos_thermal), &
+                    tiny(1.0_dp)), 1)), '5.0E-02', st)
+      end if
       call wcheck(u, 'recursion depth used, mean', trim(ftoa(r%depth_mean, 2)) // ' of ' // trim(itoa(r%nrec)), '-', 'info')
       call wcheck(u, 'bp tail fallbacks, last iteration', trim(itoa(r%nfall)), '-', 'info')
       call wcheck(u, 'Anderson restarts in the run', trim(itoa(r%mix_nrestart)), '-', 'info')
@@ -1341,6 +1350,9 @@ contains
     if (r%thermal_on) then
       write (u, '(a,es24.16,a)') '  "total_energy_t0_ry_per_site": ', r%etot_t0, ','
       write (u, '(a,es24.16,a)') '  "dos_ef_thermal_per_site_per_ry": ', r%dos_thermal, ','
+      write (u, '(a,es24.16,a)') '  "dos_ef_thermal_spread_per_site_per_ry": ', r%dos_thermal_spread, ','
+      write (u, '(a,es24.16,a)') '  "total_energy_t0_depth_uncertainty_ry_per_site": ', r%etot_t0_err, ','
+      write (u, '(a,a,a)') '  "total_energy_t0_reliable": ', trim(merge('true ', 'false', r%t0_ok)), ','
     end if
 
     write (u, '(a)') '  "energy_terms_ry_per_site": {'
@@ -1584,6 +1596,8 @@ contains
     if (r%epi%on .and. .not. r%epi%below_ok) &
       call add('[epi] a path species has states below the contour bottom: the pair tables miss them')
     if (abs(r%qcell) > 1.0e-3_dp) call add('[health checks] cell charge residual above 1.0E-03 e per site')
+    if (r%thermal_on .and. .not. r%t0_ok) call add('[health checks] thermal DOS depends on the recursion depth: E_tot at T = 0 '// &
+                                                   'is unreliable (raise fermi_kt or the steps)')
     if (trim(r%method) == 'kspace' .and. abs(r%eband - r%sumev) > 1.0e-5_dp) &
       call add('[health checks] band energy from the moments differs from the eigenvalue sum')
     allocate (w(n))

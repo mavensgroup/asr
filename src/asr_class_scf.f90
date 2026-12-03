@@ -73,7 +73,7 @@ module asr_class_scf
   use asr_lmto_alloy, only: structure_blocks
   use asr_sublattice
   use asr_contour, only: contour_nodes_closed, contour_nodes_fermi, fermi_npole, fermi_nodes_count, gauss_legendre, &
-                         contour_nodes_fermi_dos, fermi_dos_nodes_count, sommerfeld_t0
+                         contour_nodes_fermi_dos, fermi_dos_nodes_count, sommerfeld_t0, thermal_dos_check, thermal_depth_cuts
   use asr_mixing, only: anderson_t, anderson_init, anderson_step
   use asr_screening, only: screen_t, screen_structure, screen_matrix, screen_update, screen_project, mode_f, screen_structure_shells
   use asr_epi
@@ -171,8 +171,11 @@ module asr_class_scf
     logical :: below_ok = .true.
     !> Fermi contour (fermi_kt > 0): dos_thermal = D_T(E_F), the thermally broadened DOS per site (all spins, states/Ry) at the
     !> final potential, and etot_t0 = etot - (pi^2/6) (kT)^2 D_T, the energy at T = 0 to O(T^4) (asr_contour::sommerfeld_t0).
-    !> Closed contour (fermi_kt = 0): etot_t0 = etot, dos_thermal = 0.
-    real(dp) :: dos_thermal = 0.0_dp, etot_t0 = 0.0_dp
+    !> Closed contour (fermi_kt = 0): etot_t0 = etot, dos_thermal = 0.  dos_thermal_spread: max - min of D_T with the chains
+    !> cut by asr_contour::thermal_depth_cuts; etot_t0_err = (pi^2/6) (kT)^2 dos_thermal_spread; t0_ok: E_0 passes
+    !> asr_contour::thermal_dos_check (the Matsubara points are resolved).
+    real(dp) :: dos_thermal = 0.0_dp, etot_t0 = 0.0_dp, dos_thermal_spread = 0.0_dp, etot_t0_err = 0.0_dp
+    logical :: t0_ok = .true.
     !> contour node values (node, start orbital, component, spin) of the last moment evaluation, and how many of them are not
     !> causal: -Im G <= 0 (edc) or the block -Im G not positive semidefinite (ed3).  A Herglotz function has none.  The
     !> truncated energy-dependent chain can have some (manual/src/theory/energy_dependent.md, causality); the charges then carry the chain error there.
@@ -861,12 +864,28 @@ contains
     ! Fermi smearing raises the energy by (pi^2/6) (kT)^2 D(E_F) at fixed electron count.  D_T at the final potential (the
     ! parameters of weight_below: the mixed potential after the last iteration, within the tolerance of the last one) and E_F of
     ! the last iteration give the energy at T = 0 to O(T^4).
-    res%etot_t0 = res%etot; res%dos_thermal = 0.0_dp
+    ! D_T is evaluated at full depth and with the chains cut by 4 and 8 steps: its spread checks that the Matsubara points
+    ! are resolved (asr_contour::thermal_dos_check).
+    res%etot_t0 = res%etot; res%dos_thermal = 0.0_dp; res%dos_thermal_spread = 0.0_dp; res%etot_t0_err = 0.0_dp; res%t0_ok = .true.
     if (inp%fermi_kt > 0.0_dp) then
-      call dos_thermal(res%ef, res%dos_thermal)
+      block
+        real(dp) :: dts(size(thermal_depth_cuts))
+        integer :: nlev0, ic
+        nlev0 = nlev
+        do ic = 1, size(thermal_depth_cuts)
+          nlev = max(8, nlev0 - thermal_depth_cuts(ic))
+          call dos_thermal(res%ef, dts(ic))
+        end do
+        nlev = nlev0
+        call thermal_dos_check(dts, inp%fermi_kt, res%dos_thermal, res%dos_thermal_spread, res%etot_t0_err, res%t0_ok)
+      end block
       res%etot_t0 = sommerfeld_t0(res%etot, inp%fermi_kt, res%dos_thermal)
       if (vb) print '(a,f9.4,a,f18.8,a)', '  thermal DOS D_T(E_F) =', res%dos_thermal, ' /site/Ry;  E_tot at T = 0 (Sommerfeld) =', &
         res%etot_t0, ' Ry/site'
+      if (vb) print '(a,f9.4,a,es9.2,a)', '  thermal DOS spread over depths m, m-4, m-8 =', res%dos_thermal_spread, &
+        ' /site/Ry;  uncertainty of E_0 =', res%etot_t0_err, ' Ry/site'
+      if (vb .and. .not. res%t0_ok) print '(a)', '  WARNING: D_T depends on the depth: the Matsubara points are not resolved; '// &
+        'E_tot at T = 0 is unreliable (raise fermi_kt or the recursion steps; manual, theory/recursion)'
     end if
     if (res%uform) res%udrive = ucur
     call xc_finalize(xf)

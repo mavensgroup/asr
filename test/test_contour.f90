@@ -80,6 +80,7 @@ program test_contour
   end block
   call thermal_dos_levels()
   call sommerfeld_semicircle()
+  call depth_check()
   call report()
 
 contains
@@ -153,6 +154,24 @@ contains
     print '(a,2es11.3)', '    T^4 remainder pi^4 kT^4 (11/360 D'''' - 1/72 D''^2/D) at kT 0.01, measured: ', c4 * 0.01_dp**4, err1(2)
     call check_close(err1(2), c4 * 0.01_dp**4, 0.02_dp * abs(c4) * 0.01_dp**4, 'corrected error = exact T^4 remainder to 2 %')
   end subroutine sommerfeld_semicircle
+
+  !> asr_contour::thermal_dos_check: spread, uncertainty of E_0 and the reliability flag (values of fcc Pd at kT 8 and 1 mRy).
+  subroutine depth_check()
+    real(dp) :: dt, sp, de, kt
+    logical :: ok
+    kt = 0.008_dp
+    call thermal_dos_check([30.0_dp, 30.6_dp, 29.9_dp], kt, dt, sp, de, ok)
+    call check_close(dt, 30.0_dp, 1.0e-14_dp, 'depth check: D_T is the full-depth value')
+    call check_close(sp, 0.7_dp, 1.0e-12_dp, 'depth check: spread = max - min')
+    call check_close(de, pi**2 / 6 * kt**2 * 0.7_dp, 1.0e-16_dp, 'depth check: E_0 uncertainty (pi^2/6) kT^2 spread')
+    call check(ok, 'depth check: 2.3 % spread is reliable')
+    call thermal_dos_check([22.2_dp, 27.8_dp, 25.0_dp], kt, dt, sp, de, ok)
+    call check(.not. ok, 'depth check: 25 % spread is not reliable')
+    call thermal_dos_check([481.7_dp, 1141.3_dp, 1555.8_dp], 0.001_dp, dt, sp, de, ok)
+    call check(.not. ok, 'depth check: unresolved D_T (Pd, kT 1 mRy) is not reliable')
+    call thermal_dos_check([16.6_dp, -3.4_dp, 15.4_dp], kt, dt, sp, de, ok)
+    call check(.not. ok, 'depth check: a negative D_T at any depth is not reliable')
+  end subroutine depth_check
 
   elemental complex(dp) function semi(zz)
     complex(dp), intent(in) :: zz
