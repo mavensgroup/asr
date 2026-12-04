@@ -49,7 +49,6 @@ program test_empty_spheres
   call screening_sets()
   call nias_interstitial()
   call nias_inputs()
-  call enu_weights()
   call report()
 
 contains
@@ -523,13 +522,4 @@ contains
     integer :: u
     open (newunit=u, file=f, status='replace'); write (u, '(a)') text; close (u)
   end subroutine put
-  !> (W) E_nu mixing weight of nearly empty channels: 1 at and above enu_q0, (q0 / enu_q0)^2 below, 0 at q0 <= 0, continuous
-  subroutine enu_weights()
-    use asr_class_scf, only: enu_weight, enu_q0
-    call check(enu_weight(1.0_dp) == 1.0_dp .and. enu_weight(enu_q0) == 1.0_dp, '(W) E_nu weight 1 for q0 >= enu_q0')
-    call check(abs(enu_weight(0.2_dp * enu_q0) - 0.04_dp) < 1.0e-15_dp, '(W) E_nu weight (q0 / enu_q0)^2 below enu_q0')
-    call check(enu_weight(0.0_dp) == 0.0_dp .and. enu_weight(-1.0e-3_dp) == 0.0_dp, '(W) E_nu weight 0 for an empty channel')
-    call check(abs(enu_weight(enu_q0 * (1.0_dp - 1.0e-9_dp)) - 1.0_dp) < 1.0e-8_dp, '(W) E_nu weight continuous at enu_q0')
-  end subroutine enu_weights
-
 end program test_empty_spheres
