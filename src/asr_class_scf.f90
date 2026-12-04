@@ -83,7 +83,7 @@ module asr_class_scf
                           spectral_dressing, spectral_window
   implicit none
   private
-  public :: class_scf_input_t, class_scf_result_t, class_scf
+  public :: class_scf_input_t, class_scf_result_t, class_scf, enu_weight
 
   type :: class_scf_input_t
     type(asa_class_t), allocatable :: spec(:)          !! chemical species
@@ -214,6 +214,8 @@ module asr_class_scf
   integer, parameter :: nvert = 8
   integer, parameter :: lorb9(9) = [0, 1, 1, 1, 2, 2, 2, 2, 2]
   real(dp), parameter, public :: wbelow_tol = 1.0e-3_dp     !! electrons per site
+  !> E_nu of a channel with q0 below this (electrons per spin) is mixed with weight (q0 / enu_q0)^2 (enu_weight)
+  real(dp), parameter, public :: enu_q0 = 0.05_dp
 
   type :: class_op_t
     type(augcls_op) :: op
@@ -789,6 +791,20 @@ contains
           do sg = 1, nsp; i = i + 1; wmix(i) = sum((cr(p)%mesh%r(1:n) / (1.0_dp + cr(p)%mesh%r(1:n)))**2); end do
         end do
       end if
+      ! E_nu of a nearly empty channel (empty spheres): its target E_nu + 0.7 q1 / q0 divides a small q1 by a small q0, so a
+      ! chain-resolution wobble of q1 moves it by mRy (fcc Pd + octahedral E, E d channel: q0 = 0.010 e, q1 0.00004 -> 0.00008
+      ! e Ry, target 4 mRy; dV stalled at 1e-4 for 50 to 100 iterations).  Such a channel hardly enters the energy.  Its
+      ! residual is weighted by w = min(1, (q0 / enu_q0)^2) in the Anderson metric and its step is scaled by w below.  Channels
+      ! with q0 >= enu_q0 (every channel of an atom) keep weight 1.  The fixed point (output = input) is unchanged.
+      do p = 1, ncomp
+        n = cr(p)%mesh%n
+        do sg = 1, nsp
+          i = offx(p) + (sg - 1) * (n + 3)
+          do l = 0, 2
+            wmix(i + n + 1 + l) = enu_weight(mom(p, sg, 0, l))
+          end do
+        end do
+      end do
       ! the drive is part of the fixed point: its residual a |u_out - u_in| (Ry) enters dV
       if (res%uform) dv = max(dv, res%screen%a * maxval(abs(uout - ucur)))
       ! restart safeguards only far from self-consistency (dV > 1e-2); closer the map is linear (Co2Fe0.4Cr0.6Al: the Cr response
@@ -806,7 +822,8 @@ contains
           cr(p)%v(2:n, sg) = xnext(i + 2:i + n) - 2.0_dp * inp%spec(psp(p))%z / cr(p)%mesh%r(2:n)
           cr(p)%v(1, sg) = cr(p)%v(2, sg)
           do l = 0, 2
-            enu(l, sg, p) = xin(i + n + 1 + l) + max(-0.08_dp, min(0.08_dp, xnext(i + n + 1 + l) - xin(i + n + 1 + l)))
+            enu(l, sg, p) = xin(i + n + 1 + l) + wmix(i + n + 1 + l) * &
+                            max(-0.08_dp, min(0.08_dp, xnext(i + n + 1 + l) - xin(i + n + 1 + l)))
             if (clamp_enu(cr(p)%mesh, cr(p)%v(:, sg), l, inp%spec(psp(p))%nvl(l) - l - 1, inp%spec(psp(p))%z, c, enu(l, sg, p), &
                           cside)) then
               if (cside > 0) then
@@ -2229,5 +2246,11 @@ contains
       if (vb .and. hload) print '(a)', '  +U shift from the start potential'
     end subroutine read_potentials
   end subroutine class_scf
+
+  !> Mixing weight of the E_nu of a channel with q0 electrons (per spin): 1 for q0 >= enu_q0, (q0 / enu_q0)^2 below, 0 at q0 <= 0.
+  pure real(dp) function enu_weight(q0)
+    real(dp), intent(in) :: q0
+    enu_weight = min(1.0_dp, (max(q0, 0.0_dp) / enu_q0)**2)
+  end function enu_weight
 
 end module asr_class_scf
