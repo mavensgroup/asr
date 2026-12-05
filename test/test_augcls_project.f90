@@ -7,7 +7,8 @@
 !> (1152 coordinates, exactly symmetric):
 !>  (P) the projector is idempotent and symmetric, the start vectors lie in V, and the operator keeps V;
 !>  (C) long chains of edc and ed3 equal the dense solve; without the projection ed3 stalls four or more orders above it;
-!>  (B) block chains equal single-energy chains at the same length (the 1e-4 difference of B2 ed3 runs with energy_block).
+!>  (B) block chains equal single-energy chains at the same length (the 1e-4 difference of B2 ed3 runs with energy_block);
+!>  (X) the exact reference of ed3_blocks (ed_tail = 'exact', a GMRES solve on the reduced operator) equals the dense solve.
 program test_augcls_project
   use asr_kinds, only: dp
   use asr_augspace, only: graph_t
@@ -25,7 +26,7 @@ program test_augcls_project
   implicit none
   integer, parameter :: lsup = 4, nlev = 144, iv = 5
   type(potpar_t) :: pp(2)
-  real(dp) :: alpha(0:2), d1(9, 9, 1), u1, e_on(2), e_off(2), eb(2), oc
+  real(dp) :: alpha(0:2), d1(9, 9, 1), u1, e_on(2), e_off(2), eb(2), oc, e_ex, q1ex
   type(graph_t) :: g
   type(orb_alloy_t) :: m0
   type(class_alloy_t) :: mdl
@@ -99,7 +100,7 @@ program test_augcls_project
 
   ! ---- (C) chains against the dense solve on the unreduced operator, (B) block against single
   allocate (km(ndu, ndu), ev(ndu), col(ndu), rhs(ndu, 2), ipiv(ndu), ep(9, 2), ur(ndu), hr(ndu))
-  e_on = 0.0_dp; e_off = 0.0_dp; eb = 0.0_dp
+  e_on = 0.0_dp; e_off = 0.0_dp; eb = 0.0_dp; e_ex = 0.0_dp; call ex_reset()
   do iz = 1, 2
     z = cmplx(0.15_dp, merge(0.03_dp, 0.003_dp, iz == 1), dp); zs = [z, z + (0.01_dp, 0.0_dp)]
     ! edc: z - H(z)
@@ -133,6 +134,10 @@ program test_augcls_project
     rhs(:, 1) = w3u%av; rhs(:, 2) = w3u%vv
     call zgesv(ndu, 2, km, ndu, ipiv, rhs, ndu, info)
     q0ex = sum(w3u%av * rhs(:, 1)); q2ex = sum(w3u%vv * rhs(:, 2)); oc = e3%o(iv, 1)
+    q1ex = abs(sum(w3u%vv * rhs(:, 1)))
+    ed_tail = 'exact'; call ed3_start(op, w3, e3, iv); call ed3_blocks(op, w3, e3, z, iv, nlev, bk); ed_tail = 'none'
+    e_ex = max(e_ex, abs(bk(0) + 2.0_dp * oc * bk(1) + oc**2 * bk(2) - q0ex) / abs(q0ex), abs(bk(2) - q2ex) / abs(q2ex), &
+               abs(abs(bk(1) + oc * bk(2)) - q1ex) / q1ex, abs(bk(3)) / sqrt(abs(q0ex * q2ex)))
     ed_project = .true.; call ed3_start(op, w3, e3, iv); call ed3_blocks(op, w3, e3, z, iv, nlev, bk)
     e_on(2) = max(e_on(2), abs(bk(0) + 2.0_dp * oc * bk(1) + oc**2 * bk(2) - q0ex) / abs(q0ex), abs(bk(2) - q2ex) / abs(q2ex))
     call ed3_blocks_blk(op, w3, bw, e3, zs, iv, nlev, bkb)
@@ -146,6 +151,10 @@ program test_augcls_project
   call check_close(e_on(1), 0.0_dp, 1.0e-11_dp, 'edc chain on the reduced operator == dense solve on the unreduced operator')
   call check_close(e_on(2), 0.0_dp, 1.0e-11_dp, 'ed3 chains (q0, q2) on the reduced operator == dense solve on the unreduced operator')
   call check(e_off(2) > 1.0e4_dp * e_on(2), 'without the projection the ed3 chain stalls far above the projected one')
+  print '(a,es10.2,a,i0,a,i0,a,es9.2)', '  exact reference against the dense solve: ', e_ex, ' (', ex_nsolve, ' solves, ', ex_nmv, &
+    ' products, largest residual ', ex_resmax
+  call check_close(e_ex, 0.0_dp, 1.0e-8_dp, 'exact reference (GMRES on the reduced operator) == dense solve: q0, q1, q2, symmetry')
+  call check(ex_nfail == 0, 'every exact solve reached its tolerance')
   call check_close(eb(1), 0.0_dp, 1.0e-11_dp, 'edc_green_blk == edc_green at 144 steps (ordered cell)')
   call check_close(eb(2), 0.0_dp, 1.0e-11_dp, 'ed3_blocks_blk == ed3_blocks at 144 steps (ordered cell)')
   call report()

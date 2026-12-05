@@ -79,6 +79,7 @@ neither the tail nor the wall comes near the mRy scale.
 | `bp` | The Beer–Pettifor fixed point. The last diagonal element is shifted to \(a_m - B\). |
 | `avg2` | The average of the last two levels. |
 | `gap` | Experimental. Where the Ritz values of the chain leave a gap at \(E_F\), two square-root bands bridge it: one from the lowest Ritz value to the last one below \(E_F\), one from the first one above to the highest. Their weights are the shares of Ritz values below and above \(E_F\). In a metal, or at a node far from the real axis, it is `hull`. |
+| `exact` | Diagnostic reference, route `ed3` only. No chain. Each contour energy solves \(K'(z)\,x = a\) and \(K'(z)\,y = v\) on the same cluster by restarted GMRES. The true residual must fall below \(10^{-10}\). The result is the limit of an infinitely deep chain on this cluster. A run with `exact` and one with a tail differ only by the chain and tail error. The output reports the solves, the largest residual and the symmetry \(\langle v \vert x\rangle - \langle a \vert y\rangle\). It costs several times a chain run. |
 
 !!! warning "Why `bp` is not the default"
     On an energy-dependent chain the coefficients are complex. The `bp` end-site

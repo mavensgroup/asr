@@ -39,7 +39,7 @@ there is no size to converge. The key `supercell` of earlier versions is read an
 | `contour_points` | `32` | Gauss–Legendre nodes on the complex-energy contour |
 | `fermi_kt` | `0.001` | Electronic temperature (Ry); gives a smooth \(N(E_F)\). The report adds the energy at \(T = 0\). For energy differences take about 0.008 ([Recursion and terminators](../theory/recursion.html)) |
 | `fermi_poles` | `0` | Matsubara poles enclosed (0 = automatic, range 0 to 200) |
-| `ed_terminator` | `hull` | Tail of each chain: `hull`, `bp`, `avg2`, `gap` (experimental, gapped spectra). Keep `hull` ([Recursion and terminators](../theory/recursion.html)) |
+| `ed_terminator` | `hull` | Tail of each chain: `hull`, `bp`, `avg2`, `gap` (experimental, gapped spectra), `exact` (diagnostic: a converged linear solve on the cluster, route `ed3`, `energy_block = 0`). Keep `hull` ([Recursion and terminators](../theory/recursion.html)) |
 | `depth_tol` | `1e-5` | A chain stops early when \(G\) changes by less than this; `levels` is the maximum |
 
 ### Route (Hamiltonian-dependent)

@@ -536,6 +536,7 @@ contains
     call anderson_init(mixer, nx, inp%mix_history)
     allocate (mom(ncomp, 2, 0:2, 0:2), dosef(ncomp, 2, 0:2), qch(ncomp, 2, 0:2), dsm(ncomp, 2, 0:2, 0:2))
     ed_depth_tol = inp%depth_tol; ed_tail = inp%ed_tail
+    call ex_reset()
     ef = maxval(enu(2, 1:nsp, :)) + 0.35_dp
     if (ef_in < huge(1.0_dp)) ef = ef_in                 ! E_F of the start potential's run
     allocate (res%hist_dv(inp%maxit), res%hist_ef(inp%maxit), res%hist_moment(inp%maxit, ncomp), res%hist_qnet(inp%maxit, ncomp), &
@@ -943,6 +944,14 @@ contains
       ' channels): not a fixed point, the result depends on the window margin'
     if (res%nfloor > 0) print '(a,i0,a)', '  note: E_nu held at the floor of its band window, D_l = l (', res%nfloor, &
       ' channels in the last iteration; a fixed point by convention)'
+    if (trim(inp%ed_tail) == 'exact') then
+      print '(a,i0,a,i0,a,f8.1,a)', '  exact cluster reference: ', ex_nsolve, ' linear solves, ', ex_nmv, ' products (', &
+        real(ex_nmv, dp) / max(real(ex_nsolve, dp), 1.0_dp), ' per solve)'
+      print '(a,es9.2,a,i0,a)', '    largest relative residual ', ex_resmax, ' (', ex_nfail, ' solves above the tolerance)'
+      print '(a,es9.2,a,es9.2)', '    largest part outside the symmetric subspace ', ex_leakmax, &
+        ';  max |<v|x> - <a|y>| / sqrt(|q0| |q2|) ', ex_asymmax
+      if (ex_nfail > 0) print '(a)', '  WARNING: some exact solves did not reach the tolerance: the reference is not exact there'
+    end if
     if (res%nnoncausal > 0) print '(a,i0,a,i0,a)', '  WARNING: Green function not causal at ', res%nnoncausal, ' of ', res%nnode, &
       ' contour node values in the last iteration (truncated energy-dependent chain; manual, theory/energy_dependent)'
     ! valence weight below the contour bottom at the final potential (the occupied moments would miss it)
@@ -1082,6 +1091,7 @@ contains
       end if
       allocate (gb(nq + 1, nomax, ncomp, nsp, 0:3))
       call chain_greens(zq, gz, gb)
+      call node_dump(efv, zq, wq, nq, gb)
       asym_max = 0.0_dp; psd_max = 0.0_dp; npsd = 0; nnode = 0
       qc = 0.0_dp
       do gg = 1, nsp
@@ -1125,6 +1135,39 @@ contains
         end do
       end do
     end subroutine ed_moments
+
+    !> diagnostic: with the environment variable ASR_NODE_DUMP = file, evaluation n writes file.nnnn with the ed3 blocks at
+    !> each contour node (the first evaluations of two runs from one potential share E_F and the contour).  One line per (spin, component, start orbital, node): gg pp o l j, z, w, the
+    !> orbital weight, o^alpha, p^gamma, E_nu of the channel, and bk(0:3) of ed3_blocks.  Chain and exact runs compare node by node.
+    subroutine node_dump(efv, zq, wq, nq, gb)
+      real(dp), intent(in) :: efv
+      complex(dp), intent(in) :: zq(:), wq(:), gb(:, :, :, :, 0:)
+      integer, intent(in) :: nq
+      character(len=256) :: fn
+      character(len=4) :: sfx
+      real(dp) :: oa(0:2)
+      type(potpar_t) :: qa
+      integer :: ln, st_, u, jj, gg, pp_, o, ll
+      integer, save :: ndump = 0
+      call get_environment_variable('ASR_NODE_DUMP', fn, ln, st_)
+      if (st_ /= 0 .or. ln == 0 .or. par_rank() /= 0) return
+      ndump = ndump + 1; write (sfx, '(i4.4)') ndump
+      open (newunit=u, file=fn(1:ln)//'.'//sfx, status='replace', action='write')
+      write (u, '(a,f16.10,i6)') '# E_F, nodes', efv, nq
+      do gg = 1, nsp
+        do pp_ = 1, ncomp
+          qa = to_alpha(pps(pp_, gg), alc(:, pp_)); oa = o_alpha(qa, alc(:, pp_))
+          do o = 1, norb(pcl(pp_))
+            ll = lorbk(o, pcl(pp_))
+            do jj = 1, nq + 1
+              write (u, '(5i5,4es24.15,4es24.15,8es24.15)') gg, pp_, o, ll, jj, zq(jj), wq(jj), worbk(o, pcl(pp_)), oa(ll), &
+                qa%p(ll), pps(pp_, gg)%enu(ll), gb(jj, o, pp_, gg, 0:3)
+            end do
+          end do
+        end do
+      end do
+      close (u)
+    end subroutine node_dump
 
     !> diagnostic ([asr] ef_scan = n): N(E) - N_elec at the start potential on 2n + 1 energies around ef_scan_center, split into
     !> the parts of the Fermi contour (vertical leg, main line, Fermi step, tail line, Matsubara poles), the component charges

@@ -31,7 +31,8 @@
 !>                  sim_beta (0 <= beta < lattice maximum, about 1.39 on bcc) fixes the hardness of the charge-excess screening
 !>                  model; with [[sro]] it also sets the screened potential of the correlated first shell (asr_screening)
 !>   [asr]          (method = "asr") levels, recursion_steps, rank, flip_radius, contour_points,
-!>                  cluster_radius, inversion_radius, ed_terminator (hull (default) | bp | avg2; bp can put a pole of the
+!>                  cluster_radius, inversion_radius, ed_terminator (hull (default) | bp | avg2 | gap | exact; exact is a diagnostic
+!>                  reference with route ed3: a converged linear solve on the cluster in place of the chain; bp can put a pole of the
 !>                  terminated fraction next to the contour on complex chains, see manual/src/theory/recursion.md), fermi_kt, fermi_poles, depth_tol,
 !>                  ef_scan, ef_scan_step, ef_scan_center, ef_scan_dump (diagnostic: N(E) at the start potential, then stop),
 !>                  route = "edc" (default: H^(2), asr_edc) | "ed3" (full generalised ASA problem, asr_ed3),
@@ -605,8 +606,10 @@ contains
     if (inp%ci%nrec /= 0 .and. inp%ci%nrec < inp%ci%nlevels) msg = '[asr] recursion_steps must be 0 or >= levels'
     if (inp%ci%maxrank < 0) msg = '[asr] rank must be >= 0'
     if (inp%ci%fermi_poles < 0 .or. inp%ci%fermi_poles > 200) msg = '[asr] fermi_poles must be 0 (automatic) .. 200'
-    if (edt /= 'hull' .and. edt /= 'bp' .and. edt /= 'avg2' .and. edt /= 'gap') &
-      msg = "[asr] ed_terminator must be 'hull', 'bp', 'avg2' or 'gap'"
+    if (edt /= 'hull' .and. edt /= 'bp' .and. edt /= 'avg2' .and. edt /= 'gap' .and. edt /= 'exact') &
+      msg = "[asr] ed_terminator must be 'hull', 'bp', 'avg2', 'gap' or 'exact'"
+    if (edt == 'exact' .and. (inp%ci%route /= 'ed3' .or. inp%ci%eblock /= 0)) &
+      msg = "[asr] ed_terminator = 'exact' (diagnostic) needs route = 'ed3' and energy_block = 0"
     if (inp%li%bz /= 'tetra' .and. inp%li%bz /= 'gauss') msg = "[kspace] bz must be 'tetra' or 'gauss'"
     if (inp%li%nk < 4) msg = '[kspace] nk must be >= 4'
     if (ratio <= 0.0_dp) msg = '[kspace] sphere_ratio must be > 0'

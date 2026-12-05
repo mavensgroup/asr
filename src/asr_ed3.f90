@@ -12,13 +12,26 @@
 !> q0 + p^gamma q2 needs no cross term.  The manual section on ed3 compares this with chains from |u>, S'|u>.
 module asr_ed3
   use asr_kinds, only: dp
-  use asr_augcls, only: class_alloy_t, augcls_op, augcls_hp_c, augcls_rand_c, augcls_project_c
+  use asr_augcls, only: class_alloy_t, augcls_op, augcls_hp_c, augcls_rand_c, augcls_project_c, augcls_leak_c
   use asr_lmto_ham, only: potpar_t, to_alpha, o_alpha
-  use asr_chain, only: ed_depth_tol, ed_nchain, ed_nlev, cf_species, ed_project, chain_vec_par
+  use asr_chain, only: ed_depth_tol, ed_nchain, ed_nlev, cf_species, ed_project, chain_vec_par, ed_tail
   use asr_augblk, only: blk_work_t, blk_kmul3, blk_project
   implicit none
   private
   public :: ed3_t, ed3_work_t, ed3_work_init, ed3_setup, ed3_start, ed3_blocks, ed3_kmul, ed3_coefs, ed3_blocks_blk
+  public :: ex_nsolve, ex_nmv, ex_nfail, ex_resmax, ex_leakmax, ex_asymmax, ex_tol, ex_reset
+
+  !> Exact reference (ed_terminator = 'exact', diagnostic): no chain.  ed3_blocks solves K'(z) x = |a> and K'(z) y = |v> on the
+  !> same cluster operator by restarted GMRES until the true residual is below ex_tol |rhs|.  The blocks are then those of the
+  !> infinitely deep chain on this cluster: any difference from the chain result is the chain and tail error.  The Krylov
+  !> vectors are projected onto the symmetric subspace as in the chains, but the residual is that of the full operator, so a
+  !> part of K' x outside the subspace would show as a failed solve.  Statistics: solves, matrix-vector products, solves that missed ex_tol, the
+  !> largest relative residual, the largest part of a solution outside the symmetric subspace (ex_leakmax), and the largest
+  !> |<v|x> - <a|y>| / sqrt(|q0| |q2|) (ex_asymmax), which vanishes when K' is complex symmetric in the reduced basis.
+  real(dp) :: ex_tol = 1.0e-10_dp
+  integer, parameter :: ex_m = 100, ex_maxmv = 40000
+  integer(8) :: ex_nsolve = 0, ex_nmv = 0, ex_nfail = 0
+  real(dp) :: ex_resmax = 0.0_dp, ex_leakmax = 0.0_dp, ex_asymmax = 0.0_dp
 
   integer, parameter :: orb_l(9) = [0, 1, 1, 1, 2, 2, 2, 2, 2]
 
@@ -265,6 +278,10 @@ contains
     integer :: m
     oc = ed%o(iv, ed%central)
     call ed3_coefs(ed, z, et, uu, qt)
+    if (trim(ed_tail) == 'exact') then
+      call exact_blocks()
+      return
+    end if
     wk%u = wk%av / wk%na; wk%tv = wk%vv
     call chain(op, wk, et, uu, qt, z, nlev, wk%nv, gt, fm, m)
     q0 = wk%na**2 * gt; q1a = wk%na * fm
@@ -276,7 +293,101 @@ contains
     bk(1) = fm - oc * q2
     bk(0) = q0 - 2.0_dp * oc * fm + oc**2 * q2
     bk(3) = q1a - q1b
+  contains
+    subroutine exact_blocks()
+      complex(dp), allocatable :: x(:), y(:)
+      real(dp) :: r1, r2, as
+      allocate (x(size(wk%av)), y(size(wk%av)))
+      call gmres_solve(op, wk, et, uu, qt, wk%av, x, r1)
+      call gmres_solve(op, wk, et, uu, qt, wk%vv, y, r2)
+      q0 = sum(wk%av * x); q1a = sum(wk%vv * x); q1b = sum(wk%av * y); q2 = sum(wk%vv * y)
+      fm = 0.5_dp * (q1a + q1b)
+      bk(2) = q2
+      bk(1) = fm - oc * q2
+      bk(0) = q0 - 2.0_dp * oc * fm + oc**2 * q2
+      bk(3) = q1a - q1b
+      as = abs(bk(3)) / max(sqrt(abs(q0) * abs(q2)), tiny(1.0_dp))
+      !$omp critical (ed3_exact_stats)
+      ex_asymmax = max(ex_asymmax, as)
+      ex_leakmax = max(ex_leakmax, augcls_leak_c(op, x), augcls_leak_c(op, y))
+      !$omp end critical (ed3_exact_stats)
+    end subroutine exact_blocks
   end subroutine ed3_blocks
+
+  subroutine ex_reset()
+    ex_nsolve = 0; ex_nmv = 0; ex_nfail = 0; ex_resmax = 0.0_dp; ex_leakmax = 0.0_dp; ex_asymmax = 0.0_dp
+  end subroutine ex_reset
+
+  !> x = K'^-1 rhs by GMRES(ex_m) with modified Gram-Schmidt (two passes) and complex Givens rotations.  Each restart
+  !> recomputes the true residual; the solve stops when it is below ex_tol |rhs| or after ex_maxmv products.  rel: the final
+  !> true relative residual.
+  subroutine gmres_solve(op, wk, et, uu, qt, rhs, x, rel)
+    type(augcls_op), intent(in) :: op
+    type(ed3_work_t), intent(inout) :: wk
+    complex(dp), intent(in) :: et(:, :), uu(:, :), qt(:, :), rhs(:)
+    complex(dp), intent(out) :: x(:)
+    real(dp), intent(out) :: rel
+    complex(dp), allocatable :: v(:, :), r(:), w(:)
+    complex(dp) :: h(ex_m + 1, ex_m), sn(ex_m), g(ex_m + 1), yk(ex_m), t, hc
+    real(dp) :: bnorm, beta, c(ex_m), den
+    integer :: n, j, i, k, nmv, pass
+    n = size(rhs)
+    allocate (v(n, ex_m + 1), r(n), w(n))
+    x = (0.0_dp, 0.0_dp); r = rhs; nmv = 0
+    bnorm = sqrt(sum(abs(rhs)**2)); beta = bnorm
+    c = 0.0_dp; sn = (0.0_dp, 0.0_dp)
+    do while (beta > ex_tol * bnorm .and. nmv < ex_maxmv)
+      v(:, 1) = r / beta; g = (0.0_dp, 0.0_dp); g(1) = beta; h = (0.0_dp, 0.0_dp)
+      k = 0
+      do j = 1, ex_m
+        call ed3_kmul(op, wk, et, uu, qt, v(:, j), w); nmv = nmv + 1
+        do pass = 1, 2
+          do i = 1, j
+            t = dot_product(v(:, i), w)
+            h(i, j) = h(i, j) + t
+            w = w - t * v(:, i)
+          end do
+        end do
+        h(j + 1, j) = sqrt(sum(abs(w)**2))
+        do i = 1, j - 1                                      ! previous rotations on column j
+          hc = c(i) * h(i, j) + sn(i) * h(i + 1, j)
+          h(i + 1, j) = -conjg(sn(i)) * h(i, j) + c(i) * h(i + 1, j)
+          h(i, j) = hc
+        end do
+        den = sqrt(abs(h(j, j))**2 + abs(h(j + 1, j))**2)
+        if (abs(h(j, j)) == 0.0_dp) then
+          c(j) = 0.0_dp; sn(j) = (1.0_dp, 0.0_dp)
+        else
+          c(j) = abs(h(j, j)) / den; sn(j) = h(j, j) / abs(h(j, j)) * conjg(h(j + 1, j)) / den
+        end if
+        h(j, j) = c(j) * h(j, j) + sn(j) * h(j + 1, j); h(j + 1, j) = (0.0_dp, 0.0_dp)
+        g(j + 1) = -conjg(sn(j)) * g(j); g(j) = c(j) * g(j)
+        k = j
+        if (abs(g(j + 1)) <= 0.5_dp * ex_tol * bnorm .or. den == 0.0_dp) exit
+        v(:, j + 1) = w / real(sqrt(sum(abs(w)**2)), dp)
+        if (ed_project) call augcls_project_c(op, v(:, j + 1))   ! K' keeps the symmetric subspace; rounding does not
+        if (nmv >= ex_maxmv) exit
+      end do
+      do i = k, 1, -1                                        ! back substitution
+        yk(i) = (g(i) - sum(h(i, i + 1:k) * yk(i + 1:k))) / h(i, i)
+      end do
+      do i = 1, k
+        x = x + yk(i) * v(:, i)
+      end do
+      call ed3_kmul(op, wk, et, uu, qt, x, w); nmv = nmv + 1
+      r = rhs - w
+      beta = sqrt(sum(abs(r)**2))
+    end do
+    rel = beta / bnorm
+    !$omp atomic
+    ex_nsolve = ex_nsolve + 1
+    !$omp atomic
+    ex_nmv = ex_nmv + nmv
+    !$omp critical (ed3_exact_stats)
+    ex_resmax = max(ex_resmax, rel)
+    if (rel > ex_tol) ex_nfail = ex_nfail + 1
+    !$omp end critical (ed3_exact_stats)
+  end subroutine gmres_solve
 
   !> ed3_blocks for a block of energies zs(1:nb) in lock step (asr_augblk).  ws holds the start vectors of ed3_start, bw the block
   !> work space (bw%nb >= nb); bk(0:3, j) as ed3_blocks at zs(j).
