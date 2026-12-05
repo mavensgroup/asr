@@ -64,14 +64,21 @@ Joiners: *butt* (none) or *Luchini–Nex* (linear interpolation of the coefficie
     sources. It has **not** been compared with the original paper. Treat results
     that depend on this joiner with care.
 
-The energy-dependent route uses `hull`, `bp` and `avg2` tails ([[asr_endep]]), the
+The energy-dependent route uses `hull`, `bp`, `avg2` and `gap` tails ([[asr_chain]]), the
 `ed_terminator` key. The default is `hull`.
+
+`test_gap_tail` measures the tails on gapped diatomic chains against the exact Green function. In a gap of 0.12 Ry
+(15 kT at `fermi_kt` = 0.008) every tail converges exponentially with the depth. The electron count and the band energy
+are within \(10^{-7}\) at 48 steps and within \(10^{-9}\) at 72 steps. `gap` brings \(D_T(E_F)\) 4 to 20 times closer at
+24 and 36 steps, but not the energy. At 48 steps both tails are equally good. A hard wall at 8 cells moves the energy by \(3\times10^{-6}\) Ry. So on these chains
+neither the tail nor the wall comes near the mRy scale.
 
 | Tail | Rule on the chain at one contour energy |
 |---|---|
 | `hull` | The band edges are the extreme Ritz values of the chain itself. There is no fixed point and no end-site shift. |
 | `bp` | The Beer–Pettifor fixed point. The last diagonal element is shifted to \(a_m - B\). |
 | `avg2` | The average of the last two levels. |
+| `gap` | Experimental. Where the Ritz values of the chain leave a gap at \(E_F\), two square-root bands bridge it: one from the lowest Ritz value to the last one below \(E_F\), one from the first one above to the highest. Their weights are the shares of Ritz values below and above \(E_F\). In a metal, or at a node far from the real axis, it is `hull`. |
 
 !!! warning "Why `bp` is not the default"
     On an energy-dependent chain the coefficients are complex. The `bp` end-site

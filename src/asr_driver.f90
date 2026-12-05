@@ -605,7 +605,8 @@ contains
     if (inp%ci%nrec /= 0 .and. inp%ci%nrec < inp%ci%nlevels) msg = '[asr] recursion_steps must be 0 or >= levels'
     if (inp%ci%maxrank < 0) msg = '[asr] rank must be >= 0'
     if (inp%ci%fermi_poles < 0 .or. inp%ci%fermi_poles > 200) msg = '[asr] fermi_poles must be 0 (automatic) .. 200'
-    if (edt /= 'hull' .and. edt /= 'bp' .and. edt /= 'avg2') msg = "[asr] ed_terminator must be 'hull', 'bp' or 'avg2'"
+    if (edt /= 'hull' .and. edt /= 'bp' .and. edt /= 'avg2' .and. edt /= 'gap') &
+      msg = "[asr] ed_terminator must be 'hull', 'bp', 'avg2' or 'gap'"
     if (inp%li%bz /= 'tetra' .and. inp%li%bz /= 'gauss') msg = "[kspace] bz must be 'tetra' or 'gauss'"
     if (inp%li%nk < 4) msg = '[kspace] nk must be >= 4'
     if (ratio <= 0.0_dp) msg = '[kspace] sphere_ratio must be > 0'

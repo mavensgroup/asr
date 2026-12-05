@@ -66,7 +66,7 @@ module asr_class_scf
   use asr_edc
   use asr_ed3
   use asr_augblk, only: blk_work_t, blk_work_init, blk_nbmax
-  use asr_chain, only: ed_depth_tol, ed_nchain, ed_nlev, ed_nfall, ed_tail, chain_teams, chain_vec_par
+  use asr_chain, only: ed_depth_tol, ed_nchain, ed_nlev, ed_nfall, ed_tail, chain_teams, chain_vec_par, ed_ef_ref
   !$ use omp_lib, only: omp_get_max_threads, omp_set_num_threads, omp_get_max_active_levels, omp_set_max_active_levels
   use asr_crystal, only: structure_t, ws_radius, in_first_shell, nearest_atom_distance, geo_tol
   use asr_crystal_symmetry, only: symop_t, space_group, is_monomial, orbital_matrix, orbital_groups, reduction_ops
@@ -1048,6 +1048,7 @@ contains
       complex(dp) :: q0z
       type(potpar_t) :: qa
       integer :: j, o, gg, kk, ll, nq, pp_
+      ed_ef_ref = efv                              ! 'gap' tail: the gap is looked for at this E_F (asr_chain)
       call contour(efv, zq, wq, nq)
       allocate (gz(nq + 1, nomax, ncomp, nsp))
       mo = 0.0_dp; dosv = 0.0_dp; dm = 0.0_dp
@@ -1726,6 +1727,7 @@ contains
       nn = fermi_dos_nodes_count(npl, nline)
       allocate (zq(nn), wq(nn), gz(nn, nomax, ncomp, nsp))
       call contour_nodes_fermi_dos(efv, inp%fermi_kt, npl, nline, zq, wq)
+      ed_ef_ref = efv
       dtol = ed_depth_tol; ed_depth_tol = 0.0_dp
       call chain_greens(zq, gz, tbk=tb_thermal)
       ed_depth_tol = dtol

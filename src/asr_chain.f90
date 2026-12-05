@@ -7,7 +7,7 @@ module asr_chain
   implicit none
   private
   public :: ed_depth_tol, ed_nchain, ed_nlev, ed_nfall, ed_tail, cf_species, ed_project, chain_teams, chain_serial_frac, &
-            chain_vec_par
+            chain_vec_par, ed_ef_ref, gap_weight
 
   !> adaptive depth: from level 8, every 4 levels, stop when the terminated Green function changes by less than ed_depth_tol
   !> (relative); 0 = always use the full depth.  ed_nchain / ed_nlev count chains and levels used (statistics).
@@ -21,6 +21,9 @@ module asr_chain
   !> terminated fraction then has a pole next to the contour and N(E_F) varies steeply (levels-4 Fe66Ni14Cr20 SCF stall, Cr e_g).
   !> 'hull' is the default of the class SCF; test_terminators checks the Nevanlinna bound |dG/dz| <= -Im G / Im z.
   character(len=8) :: ed_tail = 'hull'
+  !> 'gap' tail: the reference energy (E_F of the current pass) at which a gap of the chain spectrum is looked for.  The class
+  !> SCF sets it before every pass of chains; huge = unset (the 'gap' tail is then 'hull').
+  real(dp) :: ed_ef_ref = huge(1.0_dp)
   !> The chains on a group-reduced operator (asr_edc, asr_ed3) project every new Lanczos vector onto the symmetric subspace
   !> (asr_augcls::augcls_project_c).  .false. switches this off: for tests and diagnostics only.
   logical :: ed_project = .true.
@@ -107,6 +110,7 @@ contains
       g1 = (d - s) / (2.0_dp * bb * bb); g2 = (d + s) / (2.0_dp * bb * bb)
       if (abs(bb * g1) <= abs(bb * g2)) then; tail = bb * bb * g1; else; tail = bb * bb * g2; end if
     end if
+    if (trim(tl) == 'gap' .and. info == 0 .and. m >= 12 .and. m >= 2) call gap_tail()
     gt(m + 1) = (0.0_dp, 0.0_dp)
     gt(m) = 1.0_dp / (z - a(m) - tail)
     do j = m - 1, 1, -1
@@ -120,6 +124,32 @@ contains
       if (k < m) prod = prod * b(k) * gt(k + 1)
     end do
   contains
+    !> 'gap' tail: a gap of the chain spectrum at ed_ef_ref is bridged by two square-root bands instead of one.  The Ritz values
+    !> x_1 <= ... <= x_m (real parts) are split at the reference energy, x_r < E_ref <= x_r+1.  The tail is
+    !>   (1 - theta) tail_hull + theta b_m-1^2 [ (r/m) g(z; x_1..x_r) + (1 - r/m) g(z; x_r+1..x_m) ],
+    !> g the normalised semicircle Green function of the band between the given edges.  A convex sum of Nevanlinna functions is
+    !> one, so -Im tail >= 0 stays.  theta = gap_weight(...) is 0 (the hull tail) unless the spacing at E_ref stands out from
+    !> the local Ritz spacing: a metal, a pseudogap or a node far from the real axis keep the hull tail.
+    subroutine gap_tail()
+      real(dp) :: x(m), xi(m), t, ti, fv
+      integer :: j, k, r
+      if (ed_ef_ref >= 0.5_dp * huge(1.0_dp)) return
+      x = real(ev(1:m)); xi = aimag(ev(1:m))
+      do j = 2, m                                    ! insertion sort by real part (m <= a few hundred)
+        t = x(j); ti = xi(j); k = j - 1
+        do while (k >= 1)
+          if (x(k) <= t) exit
+          x(k + 1) = x(k); xi(k + 1) = xi(k); k = k - 1
+        end do
+        x(k + 1) = t; xi(k + 1) = ti
+      end do
+      r = count(x < ed_ef_ref)
+      t = gap_weight(x, xi, r)
+      if (t <= 0.0_dp) return
+      fv = real(r, dp) / real(m, dp)
+      tail = (1.0_dp - t) * tail + t * b(m - 1)**2 * (fv * semicircle_g(z, x(1), x(r)) + (1.0_dp - fv) * semicircle_g(z, x(r + 1), x(m)))
+    end subroutine gap_tail
+
     !> Beer-Pettifor: A + 2B (A - 2B) = extreme eigenvalue of the chain with a_m -> a_m + B (a_m - B), i.e. the terminated
     !> fraction has its poles exactly at the tail band edges (complex-symmetric version of asr_terminator%bp_asymptote);
     !> keeps the hull values if the fixed point does not converge
@@ -165,5 +195,38 @@ contains
       tm(m, m) = am
     end subroutine chain_matrix
   end subroutine cf_species
+
+  !> Weight of the two-band tail ('gap'): x(1:m) the sorted real parts of the Ritz values, xi their imaginary parts, r the
+  !> number below the reference energy.  g = x_r+1 - x_r is the spacing at the reference, d_loc the mean of the four
+  !> neighbouring spacings, d_adj the larger of the two adjacent ones.  0 when r < 3 or r > m - 3, when g <= 1.8 d_adj, or when
+  !> the edge Ritz values have |Im| >= g / 2; otherwise (g / d_loc - 2) / 0.8, clipped to [0, 1].
+  pure real(dp) function gap_weight(x, xi, r) result(t)
+    real(dp), intent(in) :: x(:), xi(:)
+    integer, intent(in) :: r
+    real(dp) :: g, dloc, dadj, eta
+    integer :: m
+    t = 0.0_dp; m = size(x)
+    if (r < 3 .or. r > m - 3) return
+    g = x(r + 1) - x(r)
+    dloc = 0.25_dp * (x(r + 3) - x(r - 2) - g)
+    dadj = max(x(r) - x(r - 1), x(r + 2) - x(r + 1))
+    eta = max(abs(xi(r)), abs(xi(r + 1)))
+    if (dloc <= 0.0_dp .or. g <= 1.8_dp * dadj .or. eta >= 0.5_dp * g) return
+    t = min(1.0_dp, max(0.0_dp, (g / dloc - 2.0_dp) / 0.8_dp))
+  end function gap_weight
+
+  !> Normalised Green function of the semicircle band [lo, hi]: (d - sqrt(d^2 - 4 B^2)) / (2 B^2), d = z - (lo + hi)/2,
+  !> B = (hi - lo)/4, on the branch that decays at large |z| (Im g <= 0 for Im z > 0); 1/d for a band of zero width.
+  pure complex(dp) function semicircle_g(z, lo, hi) result(g)
+    complex(dp), intent(in) :: z
+    real(dp), intent(in) :: lo, hi
+    complex(dp) :: d, s, g1, g2
+    real(dp) :: bq
+    d = z - 0.5_dp * (lo + hi); bq = 0.25_dp * (hi - lo)
+    if (bq < 1.0e-14_dp) then; g = 1.0_dp / d; return; end if
+    s = sqrt(d * d - 4.0_dp * bq * bq)
+    g1 = (d - s) / (2.0_dp * bq * bq); g2 = (d + s) / (2.0_dp * bq * bq)
+    if (abs(g1) <= abs(g2)) then; g = g1; else; g = g2; end if
+  end function semicircle_g
 
 end module asr_chain
