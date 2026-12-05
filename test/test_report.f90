@@ -91,6 +91,9 @@ contains
     rep%depth_tol = 1.0e-5_dp
     rep%contour_nodes = 32
     rep%fermi_kt = 0.001_dp
+    rep%thermal_on = .true.; rep%etot_t0 = -2522.70771_dp; rep%dos_thermal = 22.5_dp
+    rep%depth_checked = .true.; rep%etot_depth = [-2522.70772_dp, -2522.70801_dp, -2522.70755_dp]
+    rep%etot_depth_spread = maxval(rep%etot_depth) - minval(rep%etot_depth); rep%etot_depth_ok = .false.
     rep%ebot_offset = 1.2_dp
     rep%eta = 0.02_dp
     rep%sim_beta = 0.7_dp
@@ -348,7 +351,7 @@ contains
     type(rep_run_t) :: rep
     character(len=256) :: line
     integer :: u, ios, nlines
-    logical :: has_schema, has_provenance, has_fermi, has_ranks
+    logical :: has_schema, has_provenance, has_fermi, has_ranks, has_depth
 
     call make_synthetic_run(rep, 2, 1, .false.)
 
@@ -356,7 +359,7 @@ contains
     call rep_write_json(rep, 'test_summary.json')
     open (newunit=u, file='test_summary.json', status='old', action='read', iostat=ios)
     call check(ios == 0, 'open generated JSON file')
-    has_schema = .false.; has_provenance = .false.; has_fermi = .false.; has_ranks = .false.
+    has_schema = .false.; has_provenance = .false.; has_fermi = .false.; has_ranks = .false.; has_depth = .false.
     do
       read (u, '(a)', iostat=ios) line
       if (ios /= 0) exit
@@ -365,11 +368,14 @@ contains
       if (index(line, '"schema": "asr-summary-1"') > 0) has_schema = .true.
       if (index(line, '"provenance": {') > 0) has_provenance = .true.
       if (index(line, '"fermi_energy_ry":') > 0) has_fermi = .true.
+      if (index(line, '"total_energy_depths_m_m4_m8_ry_per_site": [') > 0 .and. index(line, '],') > 0 .and. &
+          index(line, ', ]') == 0) has_depth = .true.
     end do
     close (u, status='delete')
     call check(has_schema, 'JSON contains schema key')
     call check(has_provenance, 'JSON contains provenance block')
     call check(has_fermi, 'JSON contains fermi_energy_ry')
+    call check(has_depth, 'JSON contains the energy depth check as a closed array')
     call check(has_ranks, 'JSON contains the chain time per rank')
 
     ! Test DOS header writer

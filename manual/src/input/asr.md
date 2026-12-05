@@ -84,6 +84,7 @@ min, mean, max and max/mean.  A max/mean well above 1 means some ranks wait for 
 | `ef_scan_dump` | — | File: dump \(N(E)\) at the start potential, then stop |
 | `alpha_scale` | `1` | Multiply the screening constants by this factor |
 | `common_alpha` | `false` | Diagnostic: one standard set of screening constants on every sphere. The default scales the set to each sublattice's sphere ([Unequal spheres](../hamiltonian/tb_lmto_asa.html#unequal-spheres)); with equal spheres the two are the same |
+| `depth_check` | `true` | With `fermi_kt` > 0: after the last iteration, evaluate the energy again with the chains cut by 4 and 8 steps and report the spread (two extra passes; [Recursion](../theory/recursion.html)) |
 
 ### Constraints enforced by the reader
 

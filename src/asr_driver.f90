@@ -486,7 +486,7 @@ contains
                             'contour_points  ', 'cluster_radius  ', 'inversion_radius', 'ed_terminator   ', 'fermi_kt        ', &
                             'fermi_poles     ', 'depth_tol       ', 'ef_scan         ', 'ef_scan_step    ', 'ef_scan_center  ', &
                             'ef_scan_dump    ', 'route           ', 'alpha_scale     ', 'energy_block    ', 'ef_linear_max   ', &
-                            'common_alpha    '], &
+                            'common_alpha    ', 'depth_check     '], &
                    '[asr]', msg)
     if (len(msg) > 0) return
     call get_value(child, 'levels', inp%ci%nlevels, 4)
@@ -503,6 +503,7 @@ contains
     call get_value(child, 'fermi_kt', inp%ci%fermi_kt, 0.001_dp)
     call get_value(child, 'fermi_poles', inp%ci%fermi_poles, 0)
     call get_value(child, 'depth_tol', inp%ci%depth_tol, inp%ci%depth_tol)
+    call get_value(child, 'depth_check', inp%ci%energy_depth_check, .true.)
     call get_value(child, 'ef_scan', inp%ci%ef_scan, 0)
     call get_value(child, 'ef_scan_step', inp%ci%ef_scan_step, inp%ci%ef_scan_step)
     call get_value(child, 'ef_scan_center', inp%ci%ef_scan_center, inp%ci%ef_scan_center)
@@ -1496,6 +1497,8 @@ contains
     rep%etot = res%etot
     rep%thermal_on = inp%ci%fermi_kt > 0.0_dp; rep%etot_t0 = res%etot_t0; rep%dos_thermal = res%dos_thermal
     rep%dos_thermal_spread = res%dos_thermal_spread; rep%etot_t0_err = res%etot_t0_err; rep%t0_ok = res%t0_ok
+    rep%depth_checked = res%depth_checked; rep%etot_depth = res%etot_depth; rep%etot_depth_spread = res%etot_depth_spread
+    rep%etot_depth_ok = res%etot_depth_ok
     rep%atom_nn = res%atom_nn; rep%range_ok = res%range_ok
     rep%eterm = res%eterm
     if (allocated(res%ecomp)) rep%ecomp = res%ecomp

@@ -255,6 +255,10 @@ module asr_report
     real(dp) :: atom_nn = 0.0_dp
     logical :: range_ok = .true.
     real(dp) :: etot_t0 = 0.0_dp, dos_thermal = 0.0_dp, dos_thermal_spread = 0.0_dp, etot_t0_err = 0.0_dp
+    !> recursion, energy depth check ([asr] depth_check): E_tot at the input potential of the last iteration with the chains at
+    !> full depth and cut by 4 and 8 steps; spread = max - min; ok = spread <= asr_class_scf::energy_depth_tol
+    logical :: depth_checked = .false., etot_depth_ok = .true.
+    real(dp) :: etot_depth(3) = 0.0_dp, etot_depth_spread = 0.0_dp
     real(dp) :: eterm(n_et) = 0.0_dp
     real(dp), allocatable :: ecomp(:, :)        !! (n_et, ncomp)
 
@@ -909,10 +913,18 @@ contains
       write (buf, '(f22.8)') r%etot_t0
       call wline(u, ' ' // lj('E_tot at T = 0: E_tot - (pi^2/6) (kT)^2 D_T', 46) // buf(1:22))
       call wline(u, ' Fermi smearing kT ' // trim(ftoa(r%fermi_kt * 1000.0_dp, 3)) // ' mRy; thermal DOS D_T(E_F) ' // &
-                 trim(ftoa(r%dos_thermal, 4)) // ' states/site/Ry (Sommerfeld, error O(T^4))')
-      call wline(u, ' D_T spread over the depths m, m-4, m-8 ' // trim(ftoa(r%dos_thermal_spread, 4)) // &
-                 ' states/site/Ry; depth uncertainty of E_0 ' // trim(esf(r%etot_t0_err, 2)) // ' Ry/site')
+                 trim(ftoa(r%dos_thermal, 4)) // ' states/site/Ry')
+      call wline(u, ' (Sommerfeld correction, error O(T^4))')
+      call wline(u, ' D_T spread over the depths m, m-4, m-8: ' // trim(ftoa(r%dos_thermal_spread, 4)) // ' states/site/Ry')
+      call wline(u, ' depth uncertainty of the Sommerfeld term: ' // trim(esf(r%etot_t0_err, 2)) // ' Ry/site')
       if (.not. r%t0_ok) call wline(u, ' E_tot at T = 0 is unreliable: D_T depends on the depth (raise fermi_kt or the steps)')
+      if (r%depth_checked) then
+        call wline(u, ' E_tot with the chains at depths m, m-4, m-8 (input potential of the last iteration):')
+        call wline(u, '  ' // trim(ftoa(r%etot_depth(1), 8)) // '  ' // trim(ftoa(r%etot_depth(2), 8)) // '  ' // &
+                   trim(ftoa(r%etot_depth(3), 8)) // ';  spread ' // trim(esf(r%etot_depth_spread, 2)) // ' Ry/site')
+        if (.not. r%etot_depth_ok) call wline(u, ' E_tot depends on the chain depth (> 0.25 mRy/site): '// &
+                                              'raise recursion_steps or fermi_kt')
+      end if
     end if
 
     if (.not. (allocated(r%ecomp) .and. r%ncomp > 1)) return
@@ -1118,6 +1130,10 @@ contains
         if (r%t0_ok) then; st = 'OK'; else; st = 'WARN'; end if
         call wcheck(u, 'thermal DOS spread over depths / D_T', trim(esf(r%dos_thermal_spread / max(abs(r%dos_thermal), &
                     tiny(1.0_dp)), 1)), '5.0E-02', st)
+      end if
+      if (r%depth_checked) then
+        if (r%etot_depth_ok) then; st = 'OK'; else; st = 'WARN'; end if
+        call wcheck(u, 'E_tot spread over depths m, m-4, m-8', trim(esf(r%etot_depth_spread, 1)) // ' Ry', '2.5E-04 Ry', st)
       end if
       call wcheck(u, 'recursion depth used, mean', trim(ftoa(r%depth_mean, 2)) // ' of ' // trim(itoa(r%nrec)), '-', 'info')
       call wcheck(u, 'bp tail fallbacks, last iteration', trim(itoa(r%nfall)), '-', 'info')
@@ -1375,6 +1391,12 @@ contains
       write (u, '(a,es24.16,a)') '  "dos_ef_thermal_spread_per_site_per_ry": ', r%dos_thermal_spread, ','
       write (u, '(a,es24.16,a)') '  "total_energy_t0_depth_uncertainty_ry_per_site": ', r%etot_t0_err, ','
       write (u, '(a,a,a)') '  "total_energy_t0_reliable": ', trim(merge('true ', 'false', r%t0_ok)), ','
+    end if
+    if (r%depth_checked) then
+      write (u, '(a,es24.16,a,es24.16,a,es24.16,a)') '  "total_energy_depths_m_m4_m8_ry_per_site": [', r%etot_depth(1), ', ', &
+        r%etot_depth(2), ', ', r%etot_depth(3), '],'
+      write (u, '(a,es24.16,a)') '  "total_energy_depth_spread_ry_per_site": ', r%etot_depth_spread, ','
+      write (u, '(a,a,a)') '  "total_energy_depth_resolved": ', trim(merge('true ', 'false', r%etot_depth_ok)), ','
     end if
 
     write (u, '(a)') '  "energy_terms_ry_per_site": {'

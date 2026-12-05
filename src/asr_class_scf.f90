@@ -106,6 +106,8 @@ module asr_class_scf
     integer :: maxit = 60, mix_history = 6, nspin = 1
     logical :: relativistic = .true.
     real(dp) :: ed_eta = 0.01_dp, fermi_kt = 0.001_dp, depth_tol = 1.0e-5_dp
+    !> after the last iteration, evaluate E_total again with the chains cut by 4 and 8 steps (fermi_kt > 0; two extra passes)
+    logical :: energy_depth_check = .true.
     integer :: fermi_poles = 0
     character(len=8) :: ed_tail = 'hull'                !! asr_chain%ed_tail; 'bp' is not safe on complex chains
     character(len=8) :: route = 'edc'                   !! 'edc' (H^(2), asr_edc) or 'ed3' (full generalised ASA problem, asr_ed3)
@@ -179,6 +181,11 @@ module asr_class_scf
     !> asr_contour::thermal_dos_check (the Matsubara points are resolved).
     real(dp) :: dos_thermal = 0.0_dp, etot_t0 = 0.0_dp, dos_thermal_spread = 0.0_dp, etot_t0_err = 0.0_dp
     logical :: t0_ok = .true.
+    !> Energy depth check (energy_depth_check, fermi_kt > 0): etot_depth = E_total at the input potential of the last
+    !> iteration with the chains at full depth and cut by 4 and 8 steps (asr_contour::thermal_depth_cuts); etot_depth_spread =
+    !> max - min; etot_depth_ok: spread <= energy_depth_tol.  depth_checked: the check ran.
+    real(dp) :: etot_depth(3) = 0.0_dp, etot_depth_spread = 0.0_dp
+    logical :: etot_depth_ok = .true., depth_checked = .false.
     !> range check: atom_nn = largest distance from an atom site to its nearest atom site (alat, asr_crystal::nearest_atom_distance);
     !> range_ok = the kept S^alpha range (cluster_radius) reaches it
     real(dp) :: atom_nn = 0.0_dp
@@ -214,6 +221,9 @@ module asr_class_scf
   integer, parameter :: nvert = 8
   integer, parameter :: lorb9(9) = [0, 1, 1, 1, 2, 2, 2, 2, 2]
   real(dp), parameter, public :: wbelow_tol = 1.0e-3_dp     !! electrons per site
+  !> energy depth check: the spread of E_total over the chain depths m, m-4, m-8 counts as resolved below this (Ry/site).
+  !> 0.25 mRy/site is the accuracy the manual asks for energy differences (theory/recursion).
+  real(dp), parameter, public :: energy_depth_tol = 2.5e-4_dp
 
   type :: class_op_t
     type(augcls_op) :: op
@@ -288,6 +298,13 @@ contains
     real(dp), allocatable :: hubv(:, :), hubo(:, :)
     integer :: offh, nhub
     real(dp) :: eh
+    ! energy depth check: state at the start of the last iteration (pre) and after it (post); probe passes at cut depths
+    type(asa_class_result_t), allocatable :: cr_pre(:), cr_post(:)
+    real(dp), allocatable :: enu_pre(:, :, :), enu_post(:, :, :), hubv_pre(:, :), hubv_post(:, :), ucur_pre(:), ucur_post(:)
+    real(dp), allocatable :: mom_post(:, :, :, :), qch_post(:, :, :), dosef_post(:, :, :), dsm_post(:, :, :, :)
+    real(dp) :: ef_post, eprobe(2)
+    integer :: iprobe, nlev_full, nclamp_post, nfloor_post
+    logical :: probing, want_probe
 
     ed3 = trim(inp%route) == 'ed3'
     if (ed3 .and. len_trim(inp%ef_scan_dump) > 0) error stop 'class_scf: ef_scan_dump is not available with route = ed3'
@@ -529,8 +546,18 @@ contains
     br = inp%beta; if (inp%beta_restart > 0.0_dp) br = inp%beta_restart
     call timer_stop(res%timer, tb_setup)
 
-    do it = 1, inp%maxit
+    ! energy depth check: after the last iteration, probe passes evaluate E_total at the same input potential with the chains
+    ! cut by 4 and 8 steps (E_F search, densities and energy; no mixing).  The loop runs size(eprobe) passes beyond maxit for them.
+    probing = .false.; iprobe = 0; nlev_full = nlev; nclamp_post = 0; nfloor_post = 0; ef_post = 0.0_dp; eprobe = 0.0_dp
+    want_probe = inp%fermi_kt > 0.0_dp .and. inp%energy_depth_check .and. inp%ef_scan == 0
+    do it = 1, inp%maxit + size(eprobe)
+      if (it > inp%maxit .and. .not. probing) exit
       ed_nchain = 0; ed_nlev = 0; ed_nfall = 0; res%nclamp = 0; res%nfloor = 0
+      if (.not. probing) then
+        cr_pre = cr; enu_pre = enu
+        if (allocated(hubv)) hubv_pre = hubv
+        if (allocated(ucur)) ucur_pre = ucur
+      end if
       tw_it = wall_seconds()
       do p = 1, ncomp
         n = cr(p)%mesh%n
@@ -768,6 +795,13 @@ contains
         end do
       end if
       call timer_stop(res%timer, tb_density)
+      if (probing) then                    ! energy depth check: this pass only evaluates E_total at a cut depth
+        eprobe(iprobe) = etot
+        if (iprobe == size(eprobe)) exit
+        iprobe = iprobe + 1; nlev = max(8, nlev_full - thermal_depth_cuts(iprobe + 1))
+        call restore_pre()
+        cycle
+      end if
       call timer_start(res%timer, tb_mix)
       if (.not. allocated(wmix)) then           ! Anderson metric = the dV measure (r/(1+r))^2 on the potentials, 1 on E_nu
         allocate (wmix(nx)); wmix = 1.0_dp
@@ -877,8 +911,34 @@ contains
       res%hist_wall(it) = wall_seconds() - tw_it
       ! dV below the tolerance with E_nu held at the top margin is not a fixed point (the result would depend on the margin);
       ! E_nu held at the floor is one, since its target is held there too
-      if (dv < inp%tol .and. it > 3) then; res%converged = (res%nclamp == 0); exit; end if
+      if ((dv < inp%tol .and. it > 3) .or. it == inp%maxit) then
+        if (dv < inp%tol .and. it > 3) res%converged = (res%nclamp == 0)
+        if (.not. want_probe) exit
+        ! energy depth check: keep the state after this iteration, go back to its input potential for the probe passes
+        cr_post = cr; enu_post = enu; mom_post = mom; qch_post = qch; dosef_post = dosef; ef_post = ef
+        if (allocated(dsm)) dsm_post = dsm
+        if (allocated(hubv)) hubv_post = hubv
+        if (allocated(ucur)) ucur_post = ucur
+        nclamp_post = res%nclamp; nfloor_post = res%nfloor
+        probing = .true.; iprobe = 1; nlev_full = nlev; nlev = max(8, nlev_full - thermal_depth_cuts(2))
+        call restore_pre()
+      end if
     end do
+    if (probing) then
+      cr = cr_post; enu = enu_post; mom = mom_post; qch = qch_post; dosef = dosef_post; ef = ef_post; nlev = nlev_full
+      if (allocated(dsm_post)) dsm = dsm_post
+      if (allocated(hubv_post)) hubv = hubv_post
+      if (allocated(ucur_post)) ucur = ucur_post
+      res%nclamp = nclamp_post; res%nfloor = nfloor_post
+      res%depth_checked = .true.
+      res%etot_depth = [res%etot, eprobe]
+      res%etot_depth_spread = maxval(res%etot_depth) - minval(res%etot_depth)
+      res%etot_depth_ok = res%etot_depth_spread <= energy_depth_tol
+      if (vb) print '(a,3f18.8,a,es9.2,a)', '  E_total with the chains at depths m, m-4, m-8:', res%etot_depth, ';  spread', &
+        res%etot_depth_spread, ' Ry/site'
+      if (vb .and. .not. res%etot_depth_ok) print '(a)', '  WARNING: E_total depends on the chain depth by more than 0.25 mRy/site: '// &
+        'raise recursion_steps or fermi_kt (manual, theory/recursion)'
+    end if
     if (res%nclamp > 0) print '(a,i0,a)', '  WARNING: E_nu held at the top of its band window in the last iteration (', res%nclamp, &
       ' channels): not a fixed point, the result depends on the window margin'
     if (res%nfloor > 0) print '(a,i0,a)', '  note: E_nu held at the floor of its band window, D_l = l (', res%nfloor, &
@@ -949,6 +1009,13 @@ contains
     end do
 
   contains
+
+    !> energy depth check: back to the input potential of the last iteration (cr, E_nu, +U shift, SRO drive)
+    subroutine restore_pre()
+      cr = cr_pre; enu = enu_pre
+      if (allocated(hubv_pre)) hubv = hubv_pre
+      if (allocated(ucur_pre)) ucur = ucur_pre
+    end subroutine restore_pre
 
     subroutine all_params()
       integer :: pp_, gg, ll
