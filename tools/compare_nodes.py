@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Compare two ASR_NODE_DUMP files of route ed3 node by node (for example a chain run and an ed_terminator = 'exact' run).
+"""Compare two node files of route ed3 node by node: ASR_NODE_DUMP files of a chain run and an ed_terminator = 'exact' run,
+or an exact run and the ASR_CRYSTAL_DUMP file of the infinite crystal (first evaluation, same E_F).
 
 usage: compare_nodes.py test.dat reference.dat [nworst]
 

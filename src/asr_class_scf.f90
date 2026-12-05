@@ -50,7 +50,7 @@
 !> N_sigma.  At the fixed point this is the DFT+U functional, stationary in V_sigma,in.
 module asr_class_scf
   use asr_kinds, only: dp, pi
-  use asr_lapack, only: zheev
+  use asr_lapack, only: zheev, zgesv
   use asr_radial
   use asr_xc
   use asr_atom, only: cumint, poisson_hartree
@@ -1092,6 +1092,7 @@ contains
       allocate (gb(nq + 1, nomax, ncomp, nsp, 0:3))
       call chain_greens(zq, gz, gb)
       call node_dump(efv, zq, wq, nq, gb)
+      call crystal_dump(efv, zq, wq, nq)
       asym_max = 0.0_dp; psd_max = 0.0_dp; npsd = 0; nnode = 0
       qc = 0.0_dp
       do gg = 1, nsp
@@ -1168,6 +1169,129 @@ contains
       end do
       close (u)
     end subroutine node_dump
+
+    !> diagnostic (ordered structures, route ed3): with ASR_CRYSTAL_DUMP = file, the first evaluation also writes the blocks of
+    !> the infinite crystal at its contour nodes, in the format of node_dump.  They come from the same S^alpha blocks (mdl%block,
+    !> the kept range cluster_radius), the same potential parameters and screening sets, and the same start sites and orbitals as
+    !> the recursion.  So an ed_terminator = 'exact' run differs from them only by the finite cluster (the hard wall).  With
+    !> eps = z - E_nu, o = o^alpha, p = p^alpha (diagonal) and h(k) = sqrt(Delta) S(k) sqrt(Delta) + C - E_nu in the
+    !> representation alpha, K(k, z) = eps - h + o eps h + h o eps - h (o - p eps) h (asr_ed3) and G = K^-1 averaged over a
+    !> Gamma-centred grid of n1 x n2 x n3 points on the dual vectors (ASR_CRYSTAL_NK = "n1,n2,n3", default 24,24,16).
+    !> bk(0) = G_cc, bk(1) = ((hG)_cc + (Gh)_cc) / 2, bk(2) = (hGh)_cc, bk(3) = (hG)_cc - (Gh)_cc.
+    subroutine crystal_dump(efv, zq, wq, nq)
+      real(dp), intent(in) :: efv
+      complex(dp), intent(in) :: zq(:), wq(:)
+      integer, intent(in) :: nq
+      character(len=256) :: fn, sk_
+      complex(dp), allocatable :: sk(:, :), hk(:, :), km(:, :), gm(:, :), t1(:, :), acc(:, :, :, :, :), eps(:)
+      real(dp), allocatable :: sd(:), cn(:), ov(:), pv(:), en(:)
+      integer, allocatable :: ipiv(:), cen(:), lab2c(:)
+      real(dp) :: kv(3), dsl(3), oa(0:2)
+      type(potpar_t) :: qa
+      integer :: ln, st_, u, nkk(3), nkt, ik, i1, i2, i3, nd, b1, b2, ks, t1_, i0, j0, jj, gg, pp_, o, ll, kap, l, ic, info, ios
+      integer, save :: ncalls = 0
+      call get_environment_variable('ASR_CRYSTAL_DUMP', fn, ln, st_)
+      if (st_ /= 0 .or. ln == 0 .or. par_rank() /= 0) return
+      ncalls = ncalls + 1
+      if (ncalls > 1) return
+      if (inp%sro .or. ncomp /= ncls) then
+        print '(a)', '  note: ASR_CRYSTAL_DUMP needs an ordered structure (one species per sublattice, no SRO): skipped'
+        return
+      end if
+      nkk = [24, 24, 16]
+      call get_environment_variable('ASR_CRYSTAL_NK', sk_, ln, st_)
+      if (st_ == 0 .and. ln > 0) then
+        read (sk_(1:ln), *, iostat=ios) nkk
+        if (ios /= 0 .or. any(nkk < 1)) error stop 'ASR_CRYSTAL_NK must be "n1,n2,n3" with three positive integers'
+      end if
+      call get_environment_variable('ASR_CRYSTAL_DUMP', fn, ln, st_)
+      nd = 9 * st%nb; nkt = product(nkk)
+      allocate (lab2c(st%nlabel)); lab2c = 0
+      do pp_ = 1, ncomp; lab2c(pcl(pp_)) = pp_; end do
+      allocate (cen(ncls))
+      do kap = 1, ncls; cen(kap) = findloc(st%label, kap, 1); end do      ! the start site of each sublattice's cluster
+      allocate (acc(nq + 1, 9, ncomp, nsp, 0:3)); acc = (0.0_dp, 0.0_dp)
+      allocate (sd(nd), cn(nd), ov(nd), pv(nd), en(nd))
+      do gg = 1, nsp
+        do b1 = 1, st%nb
+          pp_ = lab2c(st%label(b1))
+          qa = to_alpha(pps(pp_, gg), alc(:, pp_)); oa = o_alpha(qa, alc(:, pp_))
+          do l = 1, 9
+            i0 = 9 * (b1 - 1) + l; ll = lorb9(l)
+            sd(i0) = qa%sqrdel(ll); cn(i0) = qa%c(ll) - qa%enu(ll); en(i0) = qa%enu(ll); ov(i0) = oa(ll); pv(i0) = qa%p(ll)
+          end do
+        end do
+        !$omp parallel private(sk, hk, km, gm, t1, eps, ipiv, kv, dsl, i1, i2, i3, b1, b2, ks, t1_, i0, j0, jj, pp_, o, kap, ic, info, l) &
+        !$omp reduction(+:acc)
+        allocate (sk(nd, nd), hk(nd, nd), km(nd, nd), gm(nd, nd), t1(nd, nd), eps(nd), ipiv(nd))
+        !$omp do schedule(dynamic)
+        do ik = 1, nkt
+          i1 = mod(ik - 1, nkk(1)); i2 = mod((ik - 1) / nkk(1), nkk(2)); i3 = (ik - 1) / (nkk(1) * nkk(2))
+          kv = real(i1, dp) / nkk(1) * st%bvec(:, 1) + real(i2, dp) / nkk(2) * st%bvec(:, 2) + real(i3, dp) / nkk(3) * st%bvec(:, 3)
+          sk = (0.0_dp, 0.0_dp)
+          do b1 = 1, st%nb
+            t1_ = styp(b1); i0 = 9 * (b1 - 1)
+            sk(i0 + 1:i0 + 9, i0 + 1:i0 + 9) = mdl%block0(:, :, t1_)
+            do ks = 1, sgr(1)%cg%nslot
+              b2 = sgr(1)%cg%btgt(ks, b1)
+              if (b2 == 0) cycle
+              j0 = 9 * (b2 - 1); dsl = sgr(1)%cg%bvec(:, ks)
+              sk(i0 + 1:i0 + 9, j0 + 1:j0 + 9) = sk(i0 + 1:i0 + 9, j0 + 1:j0 + 9) + &
+                mdl%block(:, :, ks, t1_) * exp(cmplx(0.0_dp, 2.0_dp * pi * dot_product(kv, dsl), dp))
+            end do
+          end do
+          sk = 0.5_dp * (sk + conjg(transpose(sk)))
+          do j0 = 1, nd
+            do i0 = 1, nd; hk(i0, j0) = sd(i0) * sk(i0, j0) * sd(j0); end do
+            hk(j0, j0) = hk(j0, j0) + cn(j0)
+          end do
+          do jj = 1, nq + 1
+            eps = zq(jj) - en
+            ! K = eps - h + o eps h + h o eps - h (o - p eps) h
+            do j0 = 1, nd; t1(:, j0) = (ov - pv * eps) * hk(:, j0); end do
+            km = -matmul(hk, t1)
+            do j0 = 1, nd
+              km(:, j0) = km(:, j0) - hk(:, j0) + ov * eps * hk(:, j0) + hk(:, j0) * ov(j0) * eps(j0)
+              km(j0, j0) = km(j0, j0) + eps(j0)
+            end do
+            gm = (0.0_dp, 0.0_dp); do j0 = 1, nd; gm(j0, j0) = (1.0_dp, 0.0_dp); end do
+            call zgesv(nd, nd, km, nd, ipiv, gm, nd, info)
+            if (info /= 0) error stop 'crystal_dump: singular K(k, z)'
+            do pp_ = 1, ncomp
+              kap = pcl(pp_)
+              do o = 1, norb(kap)
+                ic = 9 * (cen(kap) - 1) + iorbk(o, kap)
+                acc(jj, o, pp_, gg, 0) = acc(jj, o, pp_, gg, 0) + gm(ic, ic)
+                acc(jj, o, pp_, gg, 1) = acc(jj, o, pp_, gg, 1) + sum(hk(ic, :) * gm(:, ic))       ! (hG)_cc
+                acc(jj, o, pp_, gg, 3) = acc(jj, o, pp_, gg, 3) + sum(gm(ic, :) * hk(:, ic))       ! (Gh)_cc
+                acc(jj, o, pp_, gg, 2) = acc(jj, o, pp_, gg, 2) + sum(hk(ic, :) * matmul(gm, hk(:, ic)))
+              end do
+            end do
+          end do
+        end do
+        !$omp end do
+        deallocate (sk, hk, km, gm, t1, eps, ipiv)
+        !$omp end parallel
+      end do
+      acc = acc / real(nkt, dp)
+      open (newunit=u, file=fn(1:ln), status='replace', action='write')
+      write (u, '(a,f16.10,i6,a,3i5)') '# E_F, nodes', efv, nq, '   crystal reference, k grid', nkk
+      do gg = 1, nsp
+        do pp_ = 1, ncomp
+          qa = to_alpha(pps(pp_, gg), alc(:, pp_)); oa = o_alpha(qa, alc(:, pp_))
+          do o = 1, norb(pcl(pp_))
+            ll = lorbk(o, pcl(pp_))
+            do jj = 1, nq + 1
+              write (u, '(5i5,4es24.15,4es24.15,8es24.15)') gg, pp_, o, ll, jj, zq(jj), wq(jj), worbk(o, pcl(pp_)), oa(ll), &
+                qa%p(ll), pps(pp_, gg)%enu(ll), acc(jj, o, pp_, gg, 0), 0.5_dp * (acc(jj, o, pp_, gg, 1) + acc(jj, o, pp_, gg, 3)), &
+                acc(jj, o, pp_, gg, 2), acc(jj, o, pp_, gg, 1) - acc(jj, o, pp_, gg, 3)
+            end do
+          end do
+        end do
+      end do
+      close (u)
+      if (vb) print '(a,3i4,a)', '  crystal reference blocks written (k grid', nkk, ')'
+    end subroutine crystal_dump
 
     !> diagnostic ([asr] ef_scan = n): N(E) - N_elec at the start potential on 2n + 1 energies around ef_scan_center, split into
     !> the parts of the Fermi contour (vertical leg, main line, Fermi step, tail line, Matsubara poles), the component charges
