@@ -29,7 +29,7 @@ module asr_ed3
   !> largest relative residual, the largest part of a solution outside the symmetric subspace (ex_leakmax), and the largest
   !> |<v|x> - <a|y>| / sqrt(|q0| |q2|) (ex_asymmax), which vanishes when K' is complex symmetric in the reduced basis.
   real(dp) :: ex_tol = 1.0e-10_dp
-  integer, parameter :: ex_m = 100, ex_maxmv = 40000
+  integer, parameter :: ex_m = 300, ex_maxmv = 60000
   integer(8) :: ex_nsolve = 0, ex_nmv = 0, ex_nfail = 0
   real(dp) :: ex_resmax = 0.0_dp, ex_leakmax = 0.0_dp, ex_asymmax = 0.0_dp
 
@@ -318,7 +318,7 @@ contains
     ex_nsolve = 0; ex_nmv = 0; ex_nfail = 0; ex_resmax = 0.0_dp; ex_leakmax = 0.0_dp; ex_asymmax = 0.0_dp
   end subroutine ex_reset
 
-  !> x = K'^-1 rhs by GMRES(ex_m) with modified Gram-Schmidt (two passes) and complex Givens rotations.  Each restart
+  !> x = K'^-1 rhs by GMRES(ex_m) (restart 300: near the real axis a restart of 100 stalls on B2 CuZn) with modified Gram-Schmidt (two passes) and complex Givens rotations.  Each restart
   !> recomputes the true residual; the solve stops when it is below ex_tol |rhs| or after ex_maxmv products.  rel: the final
   !> true relative residual.
   subroutine gmres_solve(op, wk, et, uu, qt, rhs, x, rel)
@@ -327,13 +327,14 @@ contains
     complex(dp), intent(in) :: et(:, :), uu(:, :), qt(:, :), rhs(:)
     complex(dp), intent(out) :: x(:)
     real(dp), intent(out) :: rel
-    complex(dp), allocatable :: v(:, :), r(:), w(:)
-    complex(dp) :: h(ex_m + 1, ex_m), sn(ex_m), g(ex_m + 1), yk(ex_m), t, hc
-    real(dp) :: bnorm, beta, c(ex_m), den, hk0, hn, beta_old
+    complex(dp), allocatable :: v(:, :), r(:), w(:), h(:, :), sn(:), g(:), yk(:)
+    complex(dp) :: t, hc
+    real(dp), allocatable :: c(:)
+    real(dp) :: bnorm, beta, den, hk0, hn, beta_old
     logical :: brk
     integer :: n, j, i, k, nmv, pass
     n = size(rhs)
-    allocate (v(n, ex_m + 1), r(n), w(n))
+    allocate (v(n, ex_m + 1), r(n), w(n), h(ex_m + 1, ex_m), sn(ex_m), g(ex_m + 1), yk(ex_m), c(ex_m))
     x = (0.0_dp, 0.0_dp); r = rhs; nmv = 0
     bnorm = sqrt(sum(abs(rhs)**2)); beta = bnorm
     c = 0.0_dp; sn = (0.0_dp, 0.0_dp)

@@ -20,7 +20,7 @@ def read(fn):
         for line in f:
             if line.startswith('#'):
                 p = line.split()
-                ef, nq = float(p[-2]), int(p[-1])
+                ef, nq = float(p[3]), int(p[4])          # '# E_F, nodes <E_F> <nq> ...'
                 continue
             p = line.split()
             gg, pp, o, l, j = map(int, p[:5])
