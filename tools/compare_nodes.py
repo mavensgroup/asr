@@ -9,6 +9,7 @@ Per channel (spin, component, l) it prints the change of the contour moments tha
 summed over the start orbitals of the channel (test minus reference), and the DOS probe change.  Then the nworst nodes by
 |test - reference| / |reference| of q0 = b0 + 2 o b1 + o^2 b2, with the causality of the block -Im (q0, q1; q1, q2) in each file.
 """
+import re
 import sys
 from collections import defaultdict
 from math import pi, sqrt
@@ -24,7 +25,7 @@ def read(fn):
                 continue
             p = line.split()
             gg, pp, o, l, j = map(int, p[:5])
-            v = list(map(float, p[5:]))
+            v = [float(re.sub(r'(\d)([+-]\d{3})$', r'\1E\2', x)) for x in p[5:]]   # Fortran drops the E of 3-digit exponents
             z, w = complex(v[0], v[1]), complex(v[2], v[3])
             worb, oa, pg, enu = v[4:8]
             b = [complex(v[8 + 2 * k], v[9 + 2 * k]) for k in range(4)]
