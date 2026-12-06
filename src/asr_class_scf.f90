@@ -1138,7 +1138,8 @@ contains
     end subroutine ed_moments
 
     !> diagnostic: with the environment variable ASR_NODE_DUMP = file, evaluation n writes file.nnnn with the ed3 blocks at
-    !> each contour node (the first evaluations of two runs from one potential share E_F and the contour).  One line per (spin, component, start orbital, node): gg pp o l j, z, w, the
+    !> each contour node.  The verbose sum-rule evaluation at 6 Ry is skipped, so file.0001 is the first E_F pass, which two runs from
+    !> one potential share.  One line per (spin, component, start orbital, node): gg pp o l j, z, w, the
     !> orbital weight, o^alpha, p^gamma, E_nu of the channel, and bk(0:3) of ed3_blocks.  Chain and exact runs compare node by node.
     subroutine node_dump(efv, zq, wq, nq, gb)
       real(dp), intent(in) :: efv
@@ -1152,6 +1153,7 @@ contains
       integer, save :: ndump = 0
       call get_environment_variable('ASR_NODE_DUMP', fn, ln, st_)
       if (st_ /= 0 .or. ln == 0 .or. par_rank() /= 0) return
+      if (efv >= 5.99_dp) return                         ! the verbose sum-rule evaluation at 6 Ry is not dumped
       ndump = ndump + 1; write (sfx, '(i4.4)') ndump
       open (newunit=u, file=fn(1:ln)//'.'//sfx, status='replace', action='write')
       write (u, '(a,f16.10,i6)') '# E_F, nodes', efv, nq
@@ -1170,7 +1172,7 @@ contains
       close (u)
     end subroutine node_dump
 
-    !> diagnostic (ordered structures, route ed3): with ASR_CRYSTAL_DUMP = file, the first evaluation also writes the blocks of
+    !> diagnostic (ordered structures, route ed3): with ASR_CRYSTAL_DUMP = file, the first E_F pass also writes the blocks of
     !> the infinite crystal at its contour nodes, in the format of node_dump.  They come from the same S^alpha blocks (mdl%block,
     !> the kept range cluster_radius), the same potential parameters and screening sets, and the same start sites and orbitals as
     !> the recursion.  So an ed_terminator = 'exact' run differs from them only by the finite cluster (the hard wall).  With
@@ -1192,6 +1194,7 @@ contains
       integer, save :: ncalls = 0
       call get_environment_variable('ASR_CRYSTAL_DUMP', fn, ln, st_)
       if (st_ /= 0 .or. ln == 0 .or. par_rank() /= 0) return
+      if (efv >= 5.99_dp) return                         ! not the verbose sum-rule evaluation at 6 Ry
       ncalls = ncalls + 1
       if (ncalls > 1) return
       if (inp%sro .or. ncomp /= ncls) then

@@ -329,7 +329,8 @@ contains
     real(dp), intent(out) :: rel
     complex(dp), allocatable :: v(:, :), r(:), w(:)
     complex(dp) :: h(ex_m + 1, ex_m), sn(ex_m), g(ex_m + 1), yk(ex_m), t, hc
-    real(dp) :: bnorm, beta, c(ex_m), den
+    real(dp) :: bnorm, beta, c(ex_m), den, hk0, hn, beta_old
+    logical :: brk
     integer :: n, j, i, k, nmv, pass
     n = size(rhs)
     allocate (v(n, ex_m + 1), r(n), w(n))
@@ -341,6 +342,7 @@ contains
       k = 0
       do j = 1, ex_m
         call ed3_kmul(op, wk, et, uu, qt, v(:, j), w); nmv = nmv + 1
+        hk0 = sqrt(sum(abs(w)**2))
         do pass = 1, 2
           do i = 1, j
             t = dot_product(v(:, i), w)
@@ -348,13 +350,17 @@ contains
             w = w - t * v(:, i)
           end do
         end do
-        h(j + 1, j) = sqrt(sum(abs(w)**2))
+        if (ed_project) call augcls_project_c(op, w)          ! K' keeps the symmetric subspace; rounding does not
+        hn = sqrt(sum(abs(w)**2))
+        brk = hn <= 1.0e-13_dp * hk0                           ! the Krylov space is complete: the solution lies in it
+        h(j + 1, j) = merge(0.0_dp, hn, brk)
         do i = 1, j - 1                                      ! previous rotations on column j
           hc = c(i) * h(i, j) + sn(i) * h(i + 1, j)
           h(i + 1, j) = -conjg(sn(i)) * h(i, j) + c(i) * h(i + 1, j)
           h(i, j) = hc
         end do
         den = sqrt(abs(h(j, j))**2 + abs(h(j + 1, j))**2)
+        if (den == 0.0_dp) exit                              ! singular projected matrix: keep the first j - 1 columns
         if (abs(h(j, j)) == 0.0_dp) then
           c(j) = 0.0_dp; sn(j) = (1.0_dp, 0.0_dp)
         else
@@ -363,11 +369,10 @@ contains
         h(j, j) = c(j) * h(j, j) + sn(j) * h(j + 1, j); h(j + 1, j) = (0.0_dp, 0.0_dp)
         g(j + 1) = -conjg(sn(j)) * g(j); g(j) = c(j) * g(j)
         k = j
-        if (abs(g(j + 1)) <= 0.5_dp * ex_tol * bnorm .or. den == 0.0_dp) exit
-        v(:, j + 1) = w / real(sqrt(sum(abs(w)**2)), dp)
-        if (ed_project) call augcls_project_c(op, v(:, j + 1))   ! K' keeps the symmetric subspace; rounding does not
-        if (nmv >= ex_maxmv) exit
+        if (brk .or. abs(g(j + 1)) <= 0.5_dp * ex_tol * bnorm .or. nmv >= ex_maxmv) exit
+        v(:, j + 1) = w / hn
       end do
+      if (k == 0) exit                                       ! no progress possible
       do i = k, 1, -1                                        ! back substitution
         yk(i) = (g(i) - sum(h(i, i + 1:k) * yk(i + 1:k))) / h(i, i)
       end do
@@ -376,9 +381,12 @@ contains
       end do
       call ed3_kmul(op, wk, et, uu, qt, x, w); nmv = nmv + 1
       r = rhs - w
+      beta_old = beta
       beta = sqrt(sum(abs(r)**2))
+      if (beta /= beta .or. beta >= beta_old) exit           ! NaN or no progress over a whole cycle: report it as failed
     end do
     rel = beta / bnorm
+    if (rel /= rel) rel = huge(1.0_dp)
     !$omp atomic
     ex_nsolve = ex_nsolve + 1
     !$omp atomic

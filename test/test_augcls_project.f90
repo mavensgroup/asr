@@ -157,6 +157,28 @@ program test_augcls_project
   call check(ex_nfail == 0, 'every exact solve reached its tolerance')
   call check_close(eb(1), 0.0_dp, 1.0e-11_dp, 'edc_green_blk == edc_green at 144 steps (ordered cell)')
   call check_close(eb(2), 0.0_dp, 1.0e-11_dp, 'ed3_blocks_blk == ed3_blocks at 144 steps (ordered cell)')
+  ! ---- (X2) near the real axis (Im z = pi kT at kT = 1 mRy) with a tolerance that only a complete Krylov space reaches: the
+  ! solve must end at the breakdown with the exact answer, never with a zero vector normalised into NaN.
+  block
+    integer :: ie, nnan
+    real(dp) :: er, dmax
+    complex(dp) :: bk1(0:3)
+    call ed3_setup(mdl, pp, alpha, 1, e3); call augcls_set_params(op, mdl); call augcls_freeze_site(op, 1, 1)
+    call ex_reset(); nnan = 0; dmax = 0.0_dp
+    do ie = 0, 40
+      er = -0.6_dp + 0.04_dp * ie
+      ed_tail = 'exact'; ex_tol = 1.0e-10_dp
+      call ed3_start(op, w3, e3, iv); call ed3_blocks(op, w3, e3, cmplx(er, 0.00314_dp, dp), iv, nlev, bk1)
+      ex_tol = 1.0e-15_dp
+      call ed3_blocks(op, w3, e3, cmplx(er, 0.00314_dp, dp), iv, nlev, bk)
+      if (any(bk /= bk) .or. any(bk1 /= bk1)) nnan = nnan + 1
+      dmax = max(dmax, maxval(abs(bk(0:2) - bk1(0:2))) / maxval(abs(bk1(0:2))))
+    end do
+    ex_tol = 1.0e-10_dp; ed_tail = 'none'
+    print '(a,i0,a,i0,a,es9.2)', '  near-axis scan: ', ex_nsolve, ' solves, ', ex_nmv, ' products; tolerance 1e-10 against 1e-15: ', dmax
+    call check(nnan == 0, 'near-axis exact solves at an unreachable tolerance end without NaN (breakdown handled)')
+    call check_close(dmax, 0.0_dp, 1.0e-8_dp, 'near-axis exact solves: tolerance 1e-10 == the complete Krylov space')
+  end block
   call report()
 
 contains
