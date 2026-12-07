@@ -41,6 +41,8 @@ there is no size to converge. The key `supercell` of earlier versions is read an
 | `fermi_poles` | `0` | Matsubara poles enclosed (0 = automatic, range 0 to 200) |
 | `ed_terminator` | `hull` | Tail of each chain: `hull`, `bp`, `avg2`, `gap` (experimental, gapped spectra), `exact` (diagnostic: a converged linear solve on the cluster, route `ed3`, `energy_block = 0`). Keep `hull` ([Recursion and terminators](../theory/recursion.html)) |
 | `depth_tol` | `1e-5` | A chain stops early when \(G\) changes by less than this; `levels` is the maximum |
+| `resolve_eps` | `0` | Resolution depth: a chain that reaches `recursion_steps` goes on until its own convergence rate resolves its contour energy to this accuracy. Only the nodes near the real axis go deeper. 0 = off ([Resolution depth](../theory/recursion.html)) |
+| `max_steps` | `0` | Deepest chain with `resolve_eps` > 0; 0 = 4 `recursion_steps` |
 
 ### Route (Hamiltonian-dependent)
 

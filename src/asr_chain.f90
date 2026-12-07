@@ -7,7 +7,8 @@ module asr_chain
   implicit none
   private
   public :: ed_depth_tol, ed_nchain, ed_nlev, ed_nfall, ed_tail, cf_species, ed_project, chain_teams, chain_serial_frac, &
-            chain_vec_par, ed_ef_ref, gap_weight
+            chain_vec_par, ed_ef_ref, gap_weight, ed_resolve, ed_maxlev, ed_nres, ed_mmax, resolve_depth, resolve_cap, &
+            resolve_next
 
   !> adaptive depth: from level 8, every 4 levels, stop when the terminated Green function changes by less than ed_depth_tol
   !> (relative); 0 = always use the full depth.  ed_nchain / ed_nlev count chains and levels used (statistics).
@@ -36,6 +37,16 @@ module asr_chain
   !> With one thread per chain the plain array statements run instead: the entry of an inactive parallel region costs about
   !> 10 % of a step on small operators.  Both forms do the same operations per element, so the results are the same.
   logical :: chain_vec_par = .true.
+  !> Resolution depth ([asr] resolve_eps; manual, theory/recursion).  A chain at the energy z converges as rho^(-2m), with
+  !> rho = |xi + sqrt(xi^2 - 1)|, xi = (z - c) / (2 B) and (c, B) the centre and quarter width of the chain's own Ritz hull: the
+  !> classical rate of a polynomial (Krylov) approximation of 1 / (z - x) on the segment [c - 2B, c + 2B].  Near the real axis
+  !> 2 ln rho is about 4 Im z / W, so the lowest Matsubara nodes need the deepest chains.  ed_resolve = ln(1 / resolve_eps):
+  !> a chain that reaches recursion_steps continues until m >= ed_resolve / (2 ln rho), at most to resolve_cap(nlev)
+  !> (ed_maxlev, or 4 nlev when ed_maxlev = 0).  0 = off.  ed_nres / ed_mmax: chains that went deeper than nlev, deepest one.
+  real(dp) :: ed_resolve = 0.0_dp
+  integer :: ed_maxlev = 0
+  integer(8) :: ed_nres = 0
+  integer :: ed_mmax = 0
 
 contains
 
@@ -214,6 +225,45 @@ contains
     if (dloc <= 0.0_dp .or. g <= 1.8_dp * dadj .or. eta >= 0.5_dp * g) return
     t = min(1.0_dp, max(0.0_dp, (g / dloc - 2.0_dp) / 0.8_dp))
   end function gap_weight
+
+  !> the deepest chain allowed with the resolution depth on (nlev without it)
+  pure integer function resolve_cap(nlev) result(n)
+    integer, intent(in) :: nlev
+    n = nlev
+    if (ed_resolve > 0.0_dp) n = max(nlev, merge(ed_maxlev, 4 * nlev, ed_maxlev > 0))
+  end function resolve_cap
+
+  !> depth at which the chain a(1:m), b(1:m-1) resolves z to resolve_eps (see ed_resolve), from its Ritz hull at depth m;
+  !> huge when z lies on the hull segment (no convergence rate)
+  integer function resolve_depth(a, b, m, z) result(n)
+    complex(dp), intent(in) :: a(:), b(:), z
+    integer, intent(in) :: m
+    complex(dp) :: e(2), g, f, xi, sq, c(m)
+    real(dp) :: rho
+    c = (0.0_dp, 0.0_dp)
+    call cf_species(a, b, c, m, z, g, f, tail_in='hull', edges=e)
+    if (abs(e(2)) < 1.0e-14_dp) then; n = m; return; end if
+    xi = (z - e(1)) / (2.0_dp * e(2)); sq = sqrt(xi * xi - 1.0_dp)
+    rho = max(abs(xi + sq), abs(xi - sq))
+    if (rho <= 1.0_dp + 1.0e-12_dp) then
+      n = huge(1)
+    else
+      n = ceiling(min(ed_resolve / (2.0_dp * log(rho)), 1.0e9_dp))
+    end if
+  end function resolve_depth
+
+  !> The chain has reached its current target depth k (target = nlev at the start).  Returns the next target (> k), or k when
+  !> the chain stops: off, at the cap, or resolved.  Targets grow by at least 8 steps; the hull is recomputed at each target.
+  integer function resolve_next(a, b, k, z, nlev) result(t)
+    complex(dp), intent(in) :: a(:), b(:), z
+    integer, intent(in) :: k, nlev
+    integer :: kc, n
+    t = k
+    kc = resolve_cap(nlev)
+    if (ed_resolve <= 0.0_dp .or. k >= kc) return
+    n = resolve_depth(a, b, k, z)
+    if (n > k) t = min(kc, max(n, k + 8))
+  end function resolve_next
 
   !> Normalised Green function of the semicircle band [lo, hi]: (d - sqrt(d^2 - 4 B^2)) / (2 B^2), d = z - (lo + hi)/2,
   !> B = (hi - lo)/4, on the branch that decays at large |z| (Im g <= 0 for Im z > 0); 1/d for a band of zero width.

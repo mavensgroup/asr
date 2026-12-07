@@ -208,6 +208,37 @@ run to the full depth. With `depth_tol` > 0 the other chains stop early anyway. 
 band gave \(D_T\) between 480 and 1560 states per Ry against 32. The thermal DOS step then costs about 6 % of the
 contour time.
 
+### Resolution depth
+
+The exact cluster reference (`ed_terminator = "exact"`) shows where the chain error of the energy comes from. In a
+magnetic compound with empty spheres, at 96 steps and `fermi_kt` = 0.008, 85 to 100 % of it sits in the lowest Matsubara
+nodes, at \(\pi kT\) and \(3\pi kT\) above \(E_F\). The other nodes are converged at 96 steps. The error was 1.5 mRy per site in
+one magnetic order and 0.2 mRy in the other. So the energy difference of the two orders had the wrong sign. At 192 steps
+both errors fell to about 0.1 mRy per site. At levels 4 the finite cluster changed the node values about 100 times less
+than the chain did.
+
+A chain at the energy \(z\) converges as \(\rho^{-2m}\). Here
+
+\[
+\rho = \big|\xi + \sqrt{\xi^2 - 1}\big|, \qquad \xi = \frac{z - c}{2B},
+\]
+
+and \(c\), \(B\) are the centre and the quarter width of the chain's own Ritz hull. This is the classical rate of a
+polynomial approximation of \(1/(z - x)\) on the segment \([c - 2B, c + 2B]\). Near the real axis \(2\ln\rho \approx 4\,\mathrm{Im}\,z / W\).
+With `[asr] resolve_eps` = \(\varepsilon\) > 0 a chain that reaches `recursion_steps` goes on until
+
+\[
+m \ge \frac{\ln(1/\varepsilon)}{2 \ln\rho}.
+\]
+
+The hull is recomputed at each new target, and a target grows by at least 8 steps. `max_steps` caps the depth (default
+4 `recursion_steps`). Every contour node has its own chain on the energy-dependent routes. So only the few nodes near the
+axis get deep chains, and the cost stays close to that of `recursion_steps`. `asr.out` reports how many chains went deeper
+and the deepest one. The rule is an upper bound. `test_resolve_depth` checks it on the centre of the square lattice, whose
+tail is not exact. At the chosen depth the error of \(G\) stays below \(0.03\,\varepsilon\), because the hull tail speeds up
+the convergence. With the rule on, the energy depth check cuts only `recursion_steps`. It then measures the nodes far from
+the axis.
+
 ## Reference methods
 
 Independent of the continued-fraction machinery the code provides:

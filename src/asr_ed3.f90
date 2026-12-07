@@ -14,7 +14,8 @@ module asr_ed3
   use asr_kinds, only: dp
   use asr_augcls, only: class_alloy_t, augcls_op, augcls_hp_c, augcls_rand_c, augcls_project_c, augcls_leak_c
   use asr_lmto_ham, only: potpar_t, to_alpha, o_alpha
-  use asr_chain, only: ed_depth_tol, ed_nchain, ed_nlev, cf_species, ed_project, chain_vec_par, ed_tail
+  use asr_chain, only: ed_depth_tol, ed_nchain, ed_nlev, cf_species, ed_project, chain_vec_par, ed_tail, ed_nres, ed_mmax, &
+                       resolve_cap, resolve_next
   use asr_augblk, only: blk_work_t, blk_kmul3, blk_project
   implicit none
   private
@@ -175,13 +176,16 @@ contains
     real(dp), intent(in) :: tnorm
     complex(dp), intent(out) :: g, f
     integer, intent(out) :: m
-    complex(dp) :: a(nlev), b(nlev), c(nlev), gtry, ftry, gprev, fprev, ak, bk
-    integer :: k, i
+    complex(dp), allocatable :: a(:), b(:), c(:)
+    complex(dp) :: gtry, ftry, gprev, fprev, ak, bk
+    integer :: k, i, kt, kc
     logical :: closed
+    kc = resolve_cap(nlev); kt = nlev                       ! current target depth (resolution depth: asr_chain::resolve_next)
+    allocate (a(kc), b(kc), c(kc))
     a = (0.0_dp, 0.0_dp); b = (0.0_dp, 0.0_dp); c = (0.0_dp, 0.0_dp)
     gprev = (0.0_dp, 0.0_dp); fprev = (0.0_dp, 0.0_dp)
     wk%up = (0.0_dp, 0.0_dp); m = 0; closed = .false.
-    do k = 1, nlev
+    do k = 1, kc
       c(k) = sum(wk%tv * wk%u)
       call ed3_kmul(op, wk, et, uu, qt, wk%u, wk%w)
       if (chain_vec_par) then
@@ -195,8 +199,11 @@ contains
       end if
       a(k) = sum(wk%u * wk%w)
       m = k
-      if (k == nlev) exit
-      if (ed_depth_tol > 0.0_dp .and. k >= 8 .and. mod(k, 4) == 0) then
+      if (k == kt) then
+        kt = resolve_next(a, b, k, z, nlev)
+        if (kt == k) exit
+      end if
+      if (ed_depth_tol > 0.0_dp .and. k >= 8 .and. mod(k, 4) == 0 .and. k < nlev) then
         call cf_species(a, b, c, k, z, gtry, ftry)
         if (k > 8) then
           if (abs(gtry - gprev) <= ed_depth_tol * abs(gtry) .and. &
@@ -236,6 +243,12 @@ contains
     ed_nchain = ed_nchain + 1
     !$omp atomic
     ed_nlev = ed_nlev + m
+    if (m > nlev) then
+      !$omp atomic
+      ed_nres = ed_nres + 1
+      !$omp atomic
+      ed_mmax = max(ed_mmax, m)
+    end if
     if (closed) then
       call cf_closed(a, b, c, m, z, g, f)
     else
@@ -442,10 +455,13 @@ contains
     complex(dp), intent(in) :: zs(:), s0(:), tv(:)
     integer, intent(in) :: nlev
     complex(dp), intent(out) :: g(:), f(:)
-    complex(dp) :: a(nlev, bw%nb), b(nlev, bw%nb), c(nlev, bw%nb), gtry, ftry, gprev(bw%nb), fprev(bw%nb), acc(bw%nb), zp(bw%nb)
+    complex(dp), allocatable :: a(:, :), b(:, :), c(:, :)
+    complex(dp) :: gtry, ftry, gprev(bw%nb), fprev(bw%nb), acc(bw%nb), zp(bw%nb)
     real(dp) :: keep(bw%nb)
-    integer :: k, nb, j, i, m(bw%nb)
+    integer :: k, nb, j, i, m(bw%nb), kt(bw%nb), kc
     logical :: act(bw%nb), closed(bw%nb)
+    kc = resolve_cap(nlev); kt = nlev                        ! target depth per member (asr_chain::resolve_next)
+    allocate (a(kc, bw%nb), b(kc, bw%nb), c(kc, bw%nb))
     nb = size(zs)
     zp(1:nb) = zs; zp(nb + 1:) = zs(nb)                       ! idle members pad a short block (zero rows throughout)
     a = (0.0_dp, 0.0_dp); b = (0.0_dp, 0.0_dp); c = (0.0_dp, 0.0_dp)
@@ -454,7 +470,7 @@ contains
     associate (u => bw%u, up => bw%up, w => bw%w)
       do i = 1, size(u, 2); u(1:nb, i) = s0(i); u(nb + 1:, i) = (0.0_dp, 0.0_dp); end do
       up = (0.0_dp, 0.0_dp)
-      do k = 1, nlev
+      do k = 1, kc
         acc = (0.0_dp, 0.0_dp)
         do i = 1, size(u, 2); acc = acc + tv(i) * u(:, i); end do
         do j = 1, nb
@@ -469,8 +485,14 @@ contains
         do j = 1, nb
           if (act(j)) then; a(k, j) = acc(j); m(j) = k; end if
         end do
-        if (k == nlev) exit
-        if (ed_depth_tol > 0.0_dp .and. k >= 8 .and. mod(k, 4) == 0) then
+        do j = 1, nb
+          if (act(j) .and. k == kt(j)) then
+            kt(j) = resolve_next(a(:, j), b(:, j), k, zs(j), nlev)
+            if (kt(j) == k) act(j) = .false.
+          end if
+        end do
+        if (.not. any(act)) exit
+        if (ed_depth_tol > 0.0_dp .and. k >= 8 .and. mod(k, 4) == 0 .and. k < nlev) then
           do j = 1, nb
             if (.not. act(j)) cycle
             call cf_species(a(:, j), b(:, j), c(:, j), k, zs(j), gtry, ftry)
@@ -518,5 +540,11 @@ contains
     ed_nchain = ed_nchain + nb
     !$omp atomic
     ed_nlev = ed_nlev + sum(m(1:nb))
+    if (any(m(1:nb) > nlev)) then
+      !$omp atomic
+      ed_nres = ed_nres + count(m(1:nb) > nlev)
+      !$omp atomic
+      ed_mmax = max(ed_mmax, maxval(m(1:nb)))
+    end if
   end subroutine chain_blk
 end module asr_ed3
