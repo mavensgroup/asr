@@ -8,7 +8,9 @@
 !>  (P) the projector is idempotent and symmetric, the start vectors lie in V, and the operator keeps V;
 !>  (C) long chains of edc and ed3 equal the dense solve; without the projection ed3 stalls four or more orders above it;
 !>  (B) block chains equal single-energy chains at the same length (the 1e-4 difference of B2 ed3 runs with energy_block);
-!>  (X) the exact reference of ed3_blocks (ed_tail = 'exact', a GMRES solve on the reduced operator) equals the dense solve.
+!>  (X) the exact reference of ed3_blocks (ed_tail = 'exact', a GMRES solve on the reduced operator) equals the dense solve;
+!>  (M) q0, q1, q2 do not depend on the metric of the chains (ed3_metric central, sublattice, gamma);
+!>  (D) the chain dump leaves the returned blocks unchanged; O' = dK'/dE is positive definite.
 program test_augcls_project
   use asr_kinds, only: dp
   use asr_augspace, only: graph_t
@@ -22,7 +24,7 @@ program test_augcls_project
   use asr_symmetry
   use asr_lmto_ham, only: potpar_t
   use asr_testing
-  use asr_lapack, only: zgesv
+  use asr_lapack, only: zgesv, zheev
   implicit none
   integer, parameter :: lsup = 4, nlev = 144, iv = 5
   type(potpar_t) :: pp(2)
@@ -178,6 +180,95 @@ program test_augcls_project
     print '(a,i0,a,i0,a,es9.2)', '  near-axis scan: ', ex_nsolve, ' solves, ', ex_nmv, ' products; tolerance 1e-10 against 1e-15: ', dmax
     call check(nnan == 0, 'near-axis exact solves at an unreachable tolerance end without NaN (breakdown handled)')
     call check_close(dmax, 0.0_dp, 1.0e-8_dp, 'near-axis exact solves: tolerance 1e-10 == the complete Krylov space')
+  end block
+  ! ---- (M) the metric of the chains (ed3_metric) changes K' by a diagonal congruence and the start vectors with it, so q0, q1, q2
+  ! do not change.  'sublattice' gives T = 1 in this ordered cell (the plain alpha pencil); 'gamma' gives T = d^gamma / d^alpha,
+  ! with T /= 1 on the start site.  Dense solves on the unreduced operator, then 144-step chains on the reduced one.
+  block
+    character(len=16), parameter :: mets(3) = [character(len=16) :: 'central', 'sublattice', 'gamma']
+    complex(dp) :: qref(3), q(3), bkm(0:3)
+    real(dp) :: dq(3), dch(3), tt
+    integer :: im
+    z = cmplx(0.15_dp, 0.01_dp, dp)
+    dq = 0.0_dp; dch = 0.0_dp
+    do im = 1, 3
+      ed3_metric = mets(im)
+      call ed3_setup(mdl, pp, alpha, 1, e3)
+      call augcls_set_params(op, mdl); call augcls_freeze_site(op, 1, 1)
+      call augcls_set_params(opu, mdl); call augcls_freeze_site(opu, 1, 1)
+      call ed3_start(opu, w3u, e3, iv)
+      call ed3_coefs(e3, z, et, uu, qt)
+      do i = 1, ndu
+        ev = (0.0_dp, 0.0_dp); ev(i) = (1.0_dp, 0.0_dp)
+        call ed3_kmul(opu, w3u, et, uu, qt, ev, col); km(:, i) = col
+      end do
+      rhs(:, 1) = w3u%av; rhs(:, 2) = w3u%vv
+      call zgesv(ndu, 2, km, ndu, ipiv, rhs, ndu, info)
+      q = [sum(w3u%av * rhs(:, 1)), sum(w3u%vv * rhs(:, 1)), sum(w3u%vv * rhs(:, 2))]
+      if (im == 1) qref = q
+      dq(im) = maxval(abs(q - qref)) / maxval(abs(qref))
+      call ed3_start(op, w3, e3, iv); call ed3_blocks(op, w3, e3, z, iv, nlev, bkm)
+      oc = e3%o(iv, 1)
+      dch(im) = maxval(abs([bkm(0) + 2.0_dp * oc * bkm(1) + oc**2 * bkm(2), bkm(1) + oc * bkm(2), bkm(2)] - qref)) / &
+                maxval(abs(qref))
+      tt = sqrt(ed3_scale(e3, iv, 1) / e3%del(iv, 1))
+      print '(a,a10,a,f8.5,a,es9.2,a,es9.2)', '  metric ', trim(mets(im)), ': T on the start site ', tt, &
+        ';  q against central (dense) ', dq(im), ';  144-step chain against central (dense) ', dch(im)
+      if (im == 3) call check(abs(tt - 1.0_dp) > 1.0e-2_dp, 'metric gamma: T /= 1 on the start site (the start vectors are scaled)')
+    end do
+    ed3_metric = 'central'
+    call check_close(maxval(dq), 0.0_dp, 1.0e-11_dp, 'q0, q1, q2 do not depend on the metric (dense solve)')
+    call check_close(maxval(dch), 0.0_dp, 1.0e-10_dp, 'chains in every metric reach the same q0, q1, q2')
+  end block
+  ! ---- (D) chain dump (diagnostic): the returned blocks do not change, the chains are written to the dump depth, and the
+  ! extreme Ritz values of O' = dK'/dE lie inside the spectrum of the dense O' (positive semidefinite).
+  block
+    complex(dp) :: bk0(0:3), bkd(0:3), e1(9, 2), u1(9, 2), q1(9, 2), e0(9, 2), u0(9, 2), q0(9, 2)
+    complex(dp), allocatable :: om(:, :), wz(:)
+    real(dp), allocatable :: ow(:), rw(:)
+    real(dp) :: lmin, lmax
+    character(len=300) :: line
+    integer :: u, nhead, nopr, nlines, ios, lw
+    z = cmplx(0.15_dp, 0.01_dp, dp)
+    call ed3_setup(mdl, pp, alpha, 1, e3)
+    call augcls_set_params(op, mdl); call augcls_freeze_site(op, 1, 1)
+    call augcls_set_params(opu, mdl); call augcls_freeze_site(opu, 1, 1)
+    call ed3_start(op, w3, e3, iv); call ed3_blocks(op, w3, e3, z, iv, nlev, bk0)
+    open (newunit=u, status='scratch', action='readwrite')
+    call ed3_dump_begin(u, 0.05_dp, 200); cd_tag = [1, 1, 3]
+    call ed3_blocks(op, w3, e3, z, iv, nlev, bkd)
+    call ed3_dump_end()
+    call check_close(maxval(abs(bkd - bk0)), 0.0_dp, 0.0_dp, 'chain dump: the returned blocks are the same bits')
+    rewind (u); nhead = 0; nopr = 0; nlines = 0; lmin = -1.0_dp; lmax = -1.0_dp
+    do
+      read (u, '(a)', iostat=ios) line
+      if (ios /= 0) exit
+      if (line(1:8) == '# oprime') then
+        nopr = nopr + 1; read (line(9:), *) i, i, i, i, lmin, lmax
+      else if (line(1:7) == '# chain') then
+        nhead = nhead + 1
+      else
+        nlines = nlines + 1
+      end if
+    end do
+    close (u)
+    call check(nopr == 1 .and. nhead == 2 .and. nlines == 2 * 201, 'chain dump: one O'' line, two chains of 200 steps + 1 norm')
+    ! dense O' on the unreduced operator
+    call ed3_start(opu, w3u, e3, iv)
+    call ed3_coefs(e3, (1.0_dp, 0.0_dp), e1, u1, q1); call ed3_coefs(e3, (0.0_dp, 0.0_dp), e0, u0, q0)
+    allocate (om(ndu, ndu), ow(ndu), rw(3 * ndu), wz(1))
+    do i = 1, ndu
+      ev = (0.0_dp, 0.0_dp); ev(i) = (1.0_dp, 0.0_dp)
+      call ed3_kmul(opu, w3u, e1, u1, q1, ev, col); om(:, i) = col
+      call ed3_kmul(opu, w3u, e0, u0, q0, ev, col); om(:, i) = om(:, i) - col
+    end do
+    call check_close(maxval(abs(om - transpose(om))) / maxval(abs(om)), 0.0_dp, 1.0e-14_dp, 'O'' = K''(1) - K''(0) is symmetric')
+    call zheev('N', 'U', ndu, om, ndu, ow, wz, -1, rw, info); lw = int(real(wz(1), dp)); deallocate (wz); allocate (wz(lw))
+    call zheev('N', 'U', ndu, om, ndu, ow, wz, lw, rw, info)
+    print '(a,2es11.3,a,2es11.3)', '  O'' extremes: dense ', ow(1), ow(ndu), ';  dump (Lanczos from |a>) ', lmin, lmax
+    call check(ow(1) > 0.0_dp, 'O'' is positive definite (dense)')
+    call check(lmin >= ow(1) * (1.0_dp - 1.0e-8_dp) .and. lmax <= ow(ndu) * (1.0_dp + 1.0e-8_dp), &
+               'dumped O'' extremes lie inside the dense spectrum')
   end block
   call report()
 

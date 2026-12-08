@@ -487,7 +487,8 @@ contains
                             'contour_points  ', 'cluster_radius  ', 'inversion_radius', 'ed_terminator   ', 'fermi_kt        ', &
                             'fermi_poles     ', 'depth_tol       ', 'ef_scan         ', 'ef_scan_step    ', 'ef_scan_center  ', &
                             'ef_scan_dump    ', 'route           ', 'alpha_scale     ', 'energy_block    ', 'ef_linear_max   ', &
-                            'common_alpha    ', 'depth_check     ', 'resolve_eps     ', 'max_steps       '], &
+                            'common_alpha    ', 'depth_check     ', 'resolve_eps     ', 'max_steps       ', &
+                            'ed_metric       '], &
                    '[asr]', msg)
     if (len(msg) > 0) return
     call get_value(child, 'levels', inp%ci%nlevels, 4)
@@ -510,6 +511,10 @@ contains
       msg = '[asr] resolve_eps must be 0 (off) or in (0, 1)'; return
     end if
     call get_value(child, 'max_steps', inp%ci%max_steps, 0)
+    call get_value(child, 'ed_metric', xcs, 'central'); inp%ci%ed_metric = xcs
+    if (xcs /= 'central' .and. xcs /= 'sublattice' .and. xcs /= 'gamma') then
+      msg = "[asr] ed_metric must be 'central', 'sublattice' or 'gamma'"; return
+    end if
     if (inp%ci%max_steps < 0) then; msg = '[asr] max_steps must be >= 0 (0: 4 recursion_steps)'; return; end if
     call get_value(child, 'ef_scan', inp%ci%ef_scan, 0)
     call get_value(child, 'ef_scan_step', inp%ci%ef_scan_step, inp%ci%ef_scan_step)
@@ -1315,6 +1320,7 @@ contains
     ! Method
     rep%method = 'asr'
     rep%route = trim(inp%ci%route)
+    rep%ed_metric = trim(inp%ci%ed_metric)
     rep%xc = trim(inp%ci%xc)
     rep%relativistic = inp%ci%relativistic
     rep%nspin = inp%ci%nspin

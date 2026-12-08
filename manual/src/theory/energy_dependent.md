@@ -164,6 +164,41 @@ The code applies \(K'\) in its canonical form
 halves, so \(V\) starts with \(\tfrac12\). One Lanczos step needs two applications of \(S'\),
 as in `edc`.
 
+### Metric of the chains
+
+The augmented space needs a non-random \(S'\). It does not need the scale of the centre on
+every site. Any positive scale \(\tilde d_\kappa\) per sublattice \(\kappa\) will do. Then
+\(T_R=\tilde d_{\kappa(R)}/d_R\) and \(S'=\tilde dS\tilde d\). The coefficients become
+\(\tilde\varepsilon_R=(\tilde d^2/D_R)\,\varepsilon_R\) and
+\(\tilde Q_R=(D_R/\tilde d^2)\,(o_R-p_R\varepsilon_R)\). On the centre \(T=t=\tilde d_c/d_c\).
+The start vectors are \(T h|1\rangle=h'|1\rangle/t\) and
+\(T(1+oh)|1\rangle=t|1\rangle+o_c h'|1\rangle/t\). So \(q_0\), \(q_1\) and \(q_2\) do not
+depend on the scale. The unit test checks this to \(10^{-15}\).
+
+The convergence of the chains does depend on it. The energy derivative
+\(O'=\mathrm dK'/\mathrm dE\) is
+\(\tilde\Delta+oh'+h'o+h'\tilde\Delta^{-1}p\,h'\) with \(\tilde\Delta_R=T_R^2\). With
+\(p=p^\gamma+o^2\) it is \(X^TX+h'\tilde\Delta^{-1}p^\gamma h'\), where
+\(X=\tilde\Delta^{1/2}+\tilde\Delta^{-1/2}oh'\). So \(O'\) is positive semidefinite. Hence
+\(\operatorname{Im}K'(x+i\eta)=\eta O'\). An eigenvalue of \(K'(z)\) near zero is about
+\(o_k(x-\varepsilon_k)+i\eta o_k\), with \(o_k=\psi_k^TO'\psi_k\) for a unit eigenvector. Its
+distance from zero is \(\eta o_k\), not \(\eta\). A chain converges slowly where \(o_k\) is small.
+
+With the scale of the centre on every site, \(o_k\) is about \(D_c/D_\text{atom}\) for the states
+near \(E_F\). This is small on chains centred on an empty sphere, whose \(D\) is small. Such
+chains then need far more steps at the lowest Matsubara nodes. The key `ed_metric` selects
+the scale:
+
+* `central`: \(\tilde d=d_c\) on every site (the form above).
+* `sublattice`: \(\tilde d^2_\kappa\) is the concentration mean of \(D^\alpha\) on the sublattice.
+  In an ordered crystal \(T=1\). This is the plain \(\alpha\) pencil, with \(o_k\approx1\) near
+  \(E_\nu\).
+* `gamma`: \(\tilde d^2_\kappa\) is the concentration mean of \(\Delta^\gamma\). In an ordered crystal
+  \(T=d^\gamma/d^\alpha\). This is the diagonal of \(X^{-1}\) in \(K'=X^TK^\gamma X\).
+
+With `rank` truncation in an alloy, the saturated nodes use class means of the scaled
+coefficients. There the metrics can differ slightly.
+
 ### Moments from two chains
 
 A sphere charge needs three central blocks, \(G_{11}\), \((hG)_{11}\) and \((hGh)_{11}\). The

@@ -111,6 +111,7 @@ module asr_class_scf
     !> resolve_eps (0: off), at most to max_steps (0: 4 recursion_steps)
     real(dp) :: resolve_eps = 0.0_dp
     integer :: max_steps = 0
+    character(len=16) :: ed_metric = 'central'          !! asr_ed3::ed3_metric: scale of the ed3 chains (central, sublattice, gamma)
     !> after the last iteration, evaluate E_total again with the chains cut by 4 and 8 steps (fermi_kt > 0; two extra passes)
     logical :: energy_depth_check = .true.
     integer :: fermi_poles = 0
@@ -543,6 +544,7 @@ contains
     ed_depth_tol = inp%depth_tol; ed_tail = inp%ed_tail
     ed_resolve = 0.0_dp; if (inp%resolve_eps > 0.0_dp) ed_resolve = log(1.0_dp / inp%resolve_eps)
     ed_maxlev = inp%max_steps
+    ed3_metric = inp%ed_metric
     call ex_reset()
     ef = maxval(enu(2, 1:nsp, :)) + 0.35_dp
     if (ef_in < huge(1.0_dp)) ef = ef_in                 ! E_F of the start potential's run
@@ -1099,7 +1101,9 @@ contains
         return
       end if
       allocate (gb(nq + 1, nomax, ncomp, nsp, 0:3))
+      call chain_dump_open(efv)
       call chain_greens(zq, gz, gb)
+      call chain_dump_close()
       call node_dump(efv, zq, wq, nq, gb)
       call crystal_dump(efv, zq, wq, nq)
       asym_max = 0.0_dp; psd_max = 0.0_dp; npsd = 0; nnode = 0
@@ -1145,6 +1149,33 @@ contains
         end do
       end do
     end subroutine ed_moments
+
+    !> diagnostic: with the environment variable ASR_CHAIN_DUMP = file, the first E_F pass (as node_dump's file.0001) writes the
+    !> ed3 chains of the nodes with Im z < ASR_CHAIN_DUMP_IMZ (Ry, default 0.08) to ASR_CHAIN_DUMP_STEPS steps (default
+    !> 4 recursion_steps); format in asr_ed3 (cd_unit).  Single process only (MPI rank 0's chains), energy_block = 0.
+    subroutine chain_dump_open(efv)
+      real(dp), intent(in) :: efv
+      character(len=256) :: fn, sv
+      integer :: ln, st_, u, nst
+      real(dp) :: imz
+      integer, save :: ndone = 0
+      call get_environment_variable('ASR_CHAIN_DUMP', fn, ln, st_)
+      if (st_ /= 0 .or. ln == 0 .or. par_rank() /= 0 .or. ndone > 0 .or. efv >= 5.99_dp) return
+      ndone = 1
+      imz = 0.08_dp; nst = 4 * nlev
+      call get_environment_variable('ASR_CHAIN_DUMP_IMZ', sv, ln, st_); if (st_ == 0 .and. ln > 0) read (sv, *) imz
+      call get_environment_variable('ASR_CHAIN_DUMP_STEPS', sv, ln, st_); if (st_ == 0 .and. ln > 0) read (sv, *) nst
+      call get_environment_variable('ASR_CHAIN_DUMP', fn, ln, st_)
+      open (newunit=u, file=fn(1:ln), status='replace', action='write')
+      write (u, '(a,f16.10,a,f10.6,a,i6,a,a)') '# E_F', efv, '  Im z below', imz, '  steps', nst, '  metric ', trim(ed3_metric)
+      call ed3_dump_begin(u, imz, nst)
+    end subroutine chain_dump_open
+
+    subroutine chain_dump_close()
+      integer :: u
+      if (cd_unit == 0) return
+      u = cd_unit; call ed3_dump_end(); close (u)
+    end subroutine chain_dump_close
 
     !> diagnostic: with the environment variable ASR_NODE_DUMP = file, evaluation n writes file.nnnn with the ed3 blocks at
     !> each contour node.  The verbose sum-rule evaluation at 6 Ry is skipped, so file.0001 is the first E_F pass, which two runs from
@@ -1562,6 +1593,7 @@ contains
         if (ed3) then
           if (newstart(kp)) then; call ed3_start(lop(kp), lw3(kp), e3(pp_, gg), iv); newstart(kp) = .false.; end if
           if (nbe == 0) then
+            cd_tag = [gg, pp_, o]
             call ed3_blocks(lop(kp), lw3(kp), e3(pp_, gg), zs(j1), iv, nlev, bk)
             gz(j1, o, pp_, gg) = bk(0) + 2.0_dp * e3(pp_, gg)%o(iv, pp_) * bk(1) + e3(pp_, gg)%p(iv, pp_) * bk(2)
             if (present(gb)) gb(j1, o, pp_, gg, :) = bk

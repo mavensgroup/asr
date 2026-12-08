@@ -43,6 +43,7 @@ there is no size to converge. The key `supercell` of earlier versions is read an
 | `depth_tol` | `1e-5` | A chain stops early when \(G\) changes by less than this; `levels` is the maximum |
 | `resolve_eps` | `0` | Resolution depth: a chain that reaches `recursion_steps` goes on until its own convergence rate resolves its contour energy to this accuracy. Only the nodes near the real axis go deeper. 0 = off ([Resolution depth](../theory/recursion.html)) |
 | `max_steps` | `0` | Deepest chain with `resolve_eps` > 0; 0 = 4 `recursion_steps` |
+| `ed_metric` | `central` | Route `ed3`: scale of the chains, `central`, `sublattice` or `gamma`. The moments do not depend on it; the convergence near the real axis does ([Energy dependence](../theory/energy_dependent.html)) |
 
 ### Route (Hamiltonian-dependent)
 

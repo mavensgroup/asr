@@ -167,6 +167,7 @@ module asr_report
     ! Method and model
     character(len=16) :: method = 'asr'       !! 'asr' or 'kspace'
     character(len=16) :: route = 'edc'        !! 'edc', 'ed3', or 'kspace'
+    character(len=16) :: ed_metric = 'central' !! metric of the ed3 chains (asr_ed3::ed3_metric)
     character(len=16) :: xc = 'vbh'
     logical :: relativistic = .true.
     integer :: nspin = 1
@@ -519,7 +520,12 @@ contains
       call wline(u, line)
     else
       if (trim(r%route) == 'ed3') then
-        call wline(u, ' Hamiltonian        : TB-LMTO-ASA, full generalised ASA problem (route ed3)')
+        if (trim(r%ed_metric) == 'central') then
+          call wline(u, ' Hamiltonian        : TB-LMTO-ASA, full generalised ASA problem (route ed3)')
+        else
+          call wline(u, ' Hamiltonian        : TB-LMTO-ASA, full generalised ASA problem (route ed3, metric '// &
+                     trim(r%ed_metric)//')')
+        end if
       else
         call wline(u, ' Hamiltonian        : TB-LMTO-ASA, energy-dependent ASR, route edc (H^(2) form)')
       end if

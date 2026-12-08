@@ -1,6 +1,7 @@
 !> Full-ASA energy-dependent recursion (route `ed3`; derivation in manual/src/theory/energy_dependent.md) on the site-class operator asr_augcls.  For a central
 !> species c (start site frozen to c, one recursion per (class, species) and start orbital) the secular matrix of the generalised
-!> ASA problem, K(E) = E O - H, scaled with T_R = (D_c / D_s)^1/2 is
+!> ASA problem, K(E) = E O - H, scaled with T_R = (D_c / D_s)^1/2 is (written for ed3_metric 'central'; the other metrics replace
+!> D_c by the scale dt_s of each species, see ed3_metric)
 !>   K'(E) = T K T = et - h' + u h' + h' u - h' Qt h',   h' = g + S',   S' = D_c^1/2 S D_c^1/2,
 !>   et_s = (D_c / D_s) eps_s,  u_s = o_s eps_s,  Qt_s = (D_s / D_c) (o_s - p_s eps_s),  eps_s = E - E_nu,s,  g_s = (D_c / D_s) c_s,
 !> with o, p in the representation alpha (p = p^gamma + o^2).  Every coefficient is linear in E, so K' has no poles.  With
@@ -17,10 +18,23 @@ module asr_ed3
   use asr_chain, only: ed_depth_tol, ed_nchain, ed_nlev, cf_species, ed_project, chain_vec_par, ed_tail, ed_nres, ed_mmax, &
                        resolve_cap, resolve_next
   use asr_augblk, only: blk_work_t, blk_kmul3, blk_project
+  use asr_lapack, only: dsterf
   implicit none
   private
   public :: ed3_t, ed3_work_t, ed3_work_init, ed3_setup, ed3_start, ed3_blocks, ed3_kmul, ed3_coefs, ed3_blocks_blk
   public :: ex_nsolve, ex_nmv, ex_nfail, ex_resmax, ex_leakmax, ex_asymmax, ex_tol, ex_reset
+  public :: ed3_metric, ed3_scale, ed3_dump_begin, ed3_dump_end, cd_tag, cd_unit
+
+  !> Chain dump (diagnostic; asr_class_scf opens it with ASR_CHAIN_DUMP).  While cd_unit /= 0, every ed3_blocks call at a node
+  !> with Im z < cd_imz runs both chains to cd_steps (the value returned still uses nlev steps) and writes, per chain, a header
+  !>   # chain  spin comp orbital  iv  kind(a|v)  nlev  steps  Re z  Im z  norm  o_c
+  !> then one line per step k: a_k, b_k, c_k (complex) and ||u_k||_2, and a last line with ||u_{steps+1}||_2.  Before the chains
+  !> one line '# oprime spin comp orbital iv lmin lmax' gives the extreme Ritz values of O' = dK'/dE (Hermitian Lanczos from |a>,
+  !> on the symmetric subspace).  cd_tag = (spin, component, orbital group) is set by the caller (one per thread).
+  integer :: cd_unit = 0, cd_steps = 0
+  real(dp) :: cd_imz = 0.0_dp
+  integer :: cd_tag(3) = 0
+  !$omp threadprivate(cd_tag)
 
   !> Exact reference (ed_terminator = 'exact', diagnostic): no chain.  ed3_blocks solves K'(z) x = |a> and K'(z) y = |v> on the
   !> same cluster operator by restarted GMRES until the true residual is below ex_tol |rhs|.  The blocks are then those of the
@@ -36,9 +50,18 @@ module asr_ed3
 
   integer, parameter :: orb_l(9) = [0, 1, 1, 1, 2, 2, 2, 2, 2]
 
+  !> Metric of the chains (key [asr] ed_metric): the scale dt_s = T_s^2 D_s of each species, T the diagonal scaling of the
+  !> header.  'central': dt_s = D_c for every species (T_R = (D_c / D_s)^1/2).  'sublattice': dt_s = the concentration mean
+  !> of D^alpha over the class of s (T = 1 in an ordered crystal: the plain alpha pencil).  'gamma': the class mean of
+  !> Delta^gamma (T = d^gamma / d^alpha, the diagonal of X^-1 with K' = X^T K^gamma X).  q0, q1, q2 do not depend on the
+  !> metric; the convergence of the chains does.  With 'central' the states near E_F on chains centred on a species with a
+  !> small D (empty spheres) have a small weight o_k = psi^T dK'/dE psi and sit at eta o_k from the axis instead of eta.
+  character(len=16) :: ed3_metric = 'central'
+
   type :: ed3_t
     integer :: ns = 0, central = 0
     real(dp), allocatable :: dc(:), del(:, :), enu(:, :)   !! D_c (9); D_s, E_nu,s (9, ns)
+    real(dp), allocatable :: dt(:, :)                      !! scale dt_s (9, ns) of ed3_metric; absent: dt_s = D_c (epi3_setup)
     real(dp), allocatable :: o(:, :), p(:, :), g(:, :)     !! o_s, p_s (alpha representation), g_s (9, ns)
   end type ed3_t
 
@@ -67,7 +90,7 @@ contains
     type(ed3_t), intent(out) :: ed
     real(dp), intent(in), optional :: alsp(0:, :)   !! screening set of each species (its sublattice); replaces alpha
     type(potpar_t), allocatable :: q(:)
-    real(dp), allocatable :: al(:, :)
+    real(dp), allocatable :: al(:, :), dsc(:, :)
     real(dp) :: o(0:2), dc, ds
     integer :: ns, s, i, ll
     ns = size(pp)
@@ -84,6 +107,8 @@ contains
       al = spread(alpha, 2, ns)
     end if
     do s = 1, ns; q(s) = to_alpha(pp(s), al(:, s)); end do
+    call metric_scale(dsc)
+    allocate (ed%dt(9, ns))
     do i = 1, 9
       ll = orb_l(i)
       dc = q(central)%sqrdel(ll)**2
@@ -91,15 +116,101 @@ contains
       do s = 1, ns
         o = o_alpha(q(s), al(:, s))
         ds = q(s)%sqrdel(ll)**2
+        ed%dt(i, s) = dsc(ll, s)
         ed%del(i, s) = ds; ed%enu(i, s) = q(s)%enu(ll); ed%o(i, s) = o(ll); ed%p(i, s) = q(s)%p(ll)
-        ed%g(i, s) = dc / ds * (q(s)%c(ll) - q(s)%enu(ll))
+        ed%g(i, s) = ed%dt(i, s) / ds * (q(s)%c(ll) - q(s)%enu(ll))
         mdl%c(i, s) = ed%g(i, s)
-        mdl%d(i, s) = abs(q(central)%sqrdel(ll))
+        mdl%d(i, s) = sqrt(ed%dt(i, s))
         mdl%o(i, s) = 0.0_dp
         mdl%e(i, s) = 0.0_dp
       end do
     end do
+  contains
+    !> dsc(l, s): the scale dt_s of ed3_metric for each l and species
+    subroutine metric_scale(dsc)
+      real(dp), allocatable, intent(out) :: dsc(:, :)
+      real(dp), allocatable :: dsp(:, :)
+      type(potpar_t) :: qg
+      integer :: k, j, t, cls(ns)
+      allocate (dsc(0:2, ns), dsp(0:2, ns))
+      select case (trim(ed3_metric))
+      case ('central')
+        do s = 1, ns; dsc(:, s) = q(central)%sqrdel**2; end do
+        return
+      case ('sublattice')
+        do s = 1, ns; dsp(:, s) = q(s)%sqrdel**2; end do
+      case ('gamma')
+        do s = 1, ns; qg = to_alpha(pp(s), pp(s)%gamma); dsp(:, s) = qg%sqrdel**2; end do
+      case default
+        error stop 'ed3_setup: ed3_metric must be central, sublattice or gamma'
+      end select
+      cls = 0                                       ! the class of each species; a species without one keeps its own scale
+      do k = 1, mdl%ncls
+        do j = 1, mdl%nsc(k)
+          t = mdl%spc(j, k)
+          if (cls(t) /= 0 .and. cls(t) /= k) error stop 'ed3_setup: a species belongs to two classes'
+          cls(t) = k
+        end do
+      end do
+      do s = 1, ns
+        if (cls(s) == 0) then; dsc(:, s) = dsp(:, s); cycle; end if
+        k = cls(s); dsc(:, s) = 0.0_dp
+        do j = 1, mdl%nsc(k); dsc(:, s) = dsc(:, s) + mdl%conc(j, k) * dsp(:, mdl%spc(j, k)); end do
+      end do
+    end subroutine metric_scale
   end subroutine ed3_setup
+
+  !> the scale dt_s of the metric for orbital l and species s (D_c when the setup gave none)
+  pure real(dp) function ed3_scale(ed, l, s) result(dt)
+    type(ed3_t), intent(in) :: ed
+    integer, intent(in) :: l, s
+    if (allocated(ed%dt)) then
+      dt = ed%dt(l, s)
+    else
+      dt = ed%dc(l)
+    end if
+  end function ed3_scale
+
+  subroutine ed3_dump_begin(u, imz, steps)
+    integer, intent(in) :: u, steps
+    real(dp), intent(in) :: imz
+    cd_unit = u; cd_imz = imz; cd_steps = steps
+  end subroutine ed3_dump_begin
+
+  subroutine ed3_dump_end()
+    cd_unit = 0
+  end subroutine ed3_dump_end
+
+  !> extreme Ritz values of O' = K'(1) - K'(0) (K' is linear in E) after nst Hermitian Lanczos steps from |a>, with the projection
+  !> onto the symmetric subspace; no reorthogonalisation (the extremes converge first)
+  subroutine oprime_extremes(op, wk, ed, nst, lmin, lmax)
+    type(augcls_op), intent(in) :: op
+    type(ed3_work_t), intent(inout) :: wk
+    type(ed3_t), intent(in) :: ed
+    integer, intent(in) :: nst
+    real(dp), intent(out) :: lmin, lmax
+    complex(dp) :: e1(9, ed%ns), u1(9, ed%ns), q1(9, ed%ns), e0(9, ed%ns), u0(9, ed%ns), q0(9, ed%ns)
+    complex(dp), allocatable :: q(:), qp(:), w(:), w0(:)
+    real(dp) :: al(nst), be(nst), bet, hn
+    integer :: k, n, info
+    call ed3_coefs(ed, (1.0_dp, 0.0_dp), e1, u1, q1); call ed3_coefs(ed, (0.0_dp, 0.0_dp), e0, u0, q0)
+    allocate (q(size(wk%av)), qp(size(wk%av)), w(size(wk%av)), w0(size(wk%av)))
+    q = wk%av / sqrt(sum(abs(wk%av)**2)); qp = (0.0_dp, 0.0_dp); bet = 0.0_dp; n = 0
+    do k = 1, nst
+      call ed3_kmul(op, wk, e1, u1, q1, q, w); call ed3_kmul(op, wk, e0, u0, q0, q, w0)
+      w = w - w0
+      hn = sqrt(sum(abs(w)**2))
+      al(k) = real(dot_product(q, w), dp); n = k
+      w = w - al(k) * q - bet * qp
+      if (ed_project) call augcls_project_c(op, w)   ! after the recurrence, as in chain: rounding outside V grows there
+      bet = sqrt(sum(abs(w)**2)); be(k) = bet
+      if (bet <= 1.0e-8_dp * hn) exit          ! the Krylov space is complete: going on would build on rounding noise
+      qp = q; q = w / bet
+    end do
+    call dsterf(n, al, be, info)
+    lmin = al(1); lmax = al(n)
+    if (info /= 0) then; lmin = -1.0_dp; lmax = -1.0_dp; end if
+  end subroutine oprime_extremes
 
   !> species coefficients of K'(z)
   pure subroutine ed3_coefs(ed, z, et, uu, qt)
@@ -111,9 +222,9 @@ contains
     do s = 1, ed%ns
       do l = 1, 9
         eps = z - ed%enu(l, s)
-        et(l, s) = ed%dc(l) / ed%del(l, s) * eps
+        et(l, s) = ed3_scale(ed, l, s) / ed%del(l, s) * eps
         uu(l, s) = ed%o(l, s) * eps
-        qt(l, s) = ed%del(l, s) / ed%dc(l) * (ed%o(l, s) - ed%p(l, s) * eps)
+        qt(l, s) = ed%del(l, s) / ed3_scale(ed, l, s) * (ed%o(l, s) - ed%p(l, s) * eps)
       end do
     end do
   end subroutine ed3_coefs
@@ -151,24 +262,29 @@ contains
     end if
   end subroutine ed3_kmul
 
-  !> start vectors of the orbital iv = 9 (node - 1) + l0 (node 1 is the start node): |u>, |v> = h'|u>, |a> = |u> + o_c |v>.  The
-  !> operator builds |v>, so it is in the normalised orbit coordinates of the reduced basis.
+  !> start vectors of the orbital iv = 9 (node - 1) + l0 (node 1 is the start node): |u>, |v> = h'|u> / t, |a> = t |u> + o_c |v>,
+  !> with t = |T| on the start site (t = 1 for ed3_metric 'central').  These are T h|u> and T (1 + o h)|u> of the unscaled
+  !> problem, so q0, q1, q2 do not depend on the metric.  The operator builds |v>, so it is in the normalised orbit coordinates
+  !> of the reduced basis.
   subroutine ed3_start(op, wk, ed, iv)
     type(augcls_op), intent(in) :: op
     type(ed3_work_t), intent(inout) :: wk
     type(ed3_t), intent(in) :: ed
     integer, intent(in) :: iv
+    real(dp) :: t
+    t = sqrt(ed3_scale(ed, iv, ed%central) / ed%del(iv, ed%central))   ! |T| on the start site (1 for ed3_metric 'central')
     wk%s0 = (0.0_dp, 0.0_dp); wk%s0(iv) = (1.0_dp, 0.0_dp)
     call augcls_hp_c(op, wk%s0, wk%vv)
     if (ed_project) call augcls_project_c(op, wk%vv)
-    wk%av = wk%s0 + ed%o(iv, ed%central) * wk%vv
+    wk%vv = wk%vv / t                                       ! T h e = h' e / t and T (1 + o h) e = t e + o h' e / t
+    wk%av = t * wk%s0 + ed%o(iv, ed%central) * wk%vv
     wk%nv = sqrt(real(sum(wk%vv * wk%vv), dp)); wk%na = sqrt(real(sum(wk%av * wk%av), dp))
     if (wk%nv < 1.0e-14_dp .or. wk%na < 1.0e-14_dp) error stop 'ed3_start: zero start vector'
   end subroutine ed3_start
 
   !> One complex-symmetric Lanczos chain on H_eff = z - K' from wk%u (wk%u^T wk%u = 1): g = <start| (z - H_eff)^-1 |start> and
   !> f = <tv| (z - H_eff)^-1 |start>, with the tail of cf_species.  tnorm = |tv| sets the scale of the depth test on f.
-  subroutine chain(op, wk, et, uu, qt, z, nlev, tnorm, g, f, m)
+  subroutine chain(op, wk, et, uu, qt, z, nlev, tnorm, g, f, m, dump)
     type(augcls_op), intent(in) :: op
     type(ed3_work_t), intent(inout) :: wk
     complex(dp), intent(in) :: et(:, :), uu(:, :), qt(:, :), z
@@ -176,17 +292,22 @@ contains
     real(dp), intent(in) :: tnorm
     complex(dp), intent(out) :: g, f
     integer, intent(out) :: m
+    character(len=*), intent(in), optional :: dump     !! chain dump: run to cd_steps, write with this header (see cd_unit)
     complex(dp), allocatable :: a(:), b(:), c(:)
     complex(dp) :: gtry, ftry, gprev, fprev, ak, bk
+    real(dp), allocatable :: un(:)
     integer :: k, i, kt, kc
-    logical :: closed
+    logical :: closed, dmp
+    dmp = present(dump)
     kc = resolve_cap(nlev); kt = nlev                       ! current target depth (resolution depth: asr_chain::resolve_next)
+    if (dmp) then; kc = max(nlev, cd_steps); kt = kc + 1; allocate (un(kc + 1)); end if   ! full depth, no stop
     allocate (a(kc), b(kc), c(kc))
     a = (0.0_dp, 0.0_dp); b = (0.0_dp, 0.0_dp); c = (0.0_dp, 0.0_dp)
     gprev = (0.0_dp, 0.0_dp); fprev = (0.0_dp, 0.0_dp)
     wk%up = (0.0_dp, 0.0_dp); m = 0; closed = .false.
     do k = 1, kc
       c(k) = sum(wk%tv * wk%u)
+      if (dmp) un(k) = sqrt(sum(abs(wk%u)**2))
       call ed3_kmul(op, wk, et, uu, qt, wk%u, wk%w)
       if (chain_vec_par) then
         !$omp parallel do
@@ -203,7 +324,7 @@ contains
         kt = resolve_next(a, b, k, z, nlev)
         if (kt == k) exit
       end if
-      if (ed_depth_tol > 0.0_dp .and. k >= 8 .and. mod(k, 4) == 0 .and. k < nlev) then
+      if (ed_depth_tol > 0.0_dp .and. k >= 8 .and. mod(k, 4) == 0 .and. k < nlev .and. .not. dmp) then
         call cf_species(a, b, c, k, z, gtry, ftry)
         if (k > 8) then
           if (abs(gtry - gprev) <= ed_depth_tol * abs(gtry) .and. &
@@ -239,6 +360,17 @@ contains
         wk%u = wk%w / bk
       end if
     end do
+    if (dmp) then
+      if (.not. closed) un(m + 1) = sqrt(sum(abs(wk%u)**2))
+      !$omp critical (ed3_chain_dump)
+      write (cd_unit, '(a)') trim(dump)
+      do k = 1, m
+        write (cd_unit, '(i5,6es24.15,es16.8)') k, a(k), b(k), c(k), un(k)
+      end do
+      if (.not. closed) write (cd_unit, '(i5,es16.8)') m + 1, un(m + 1)
+      !$omp end critical (ed3_chain_dump)
+      if (m > nlev) then; m = nlev; closed = .false.; end if    ! the value at the normal depth (a full-depth chain)
+    end if
     !$omp atomic
     ed_nchain = ed_nchain + 1
     !$omp atomic
@@ -287,19 +419,34 @@ contains
     integer, intent(in) :: iv, nlev
     complex(dp), intent(out) :: bk(0:3)
     complex(dp) :: et(9, ed%ns), uu(9, ed%ns), qt(9, ed%ns), gt, fm, q0, q1a, q1b, q2
-    real(dp) :: oc
+    real(dp) :: oc, lmin, lmax
     integer :: m
+    character(len=200) :: hd
     oc = ed%o(iv, ed%central)
     call ed3_coefs(ed, z, et, uu, qt)
     if (trim(ed_tail) == 'exact') then
       call exact_blocks()
       return
     end if
-    wk%u = wk%av / wk%na; wk%tv = wk%vv
-    call chain(op, wk, et, uu, qt, z, nlev, wk%nv, gt, fm, m)
-    q0 = wk%na**2 * gt; q1a = wk%na * fm
-    wk%u = wk%vv / wk%nv; wk%tv = wk%av
-    call chain(op, wk, et, uu, qt, z, nlev, wk%na, gt, fm, m)
+    if (cd_unit /= 0 .and. aimag(z) < cd_imz) then              ! chain dump (diagnostic)
+      call oprime_extremes(op, wk, ed, 150, lmin, lmax)
+      !$omp critical (ed3_chain_dump)
+      write (cd_unit, '(a,4i5,2es16.8)') '# oprime', cd_tag, iv, lmin, lmax
+      !$omp end critical (ed3_chain_dump)
+      write (hd, '(a,4i5,a,2i5,2es24.15,2es24.15)') '# chain', cd_tag, iv, '  a', nlev, max(nlev, cd_steps), z, wk%na, oc
+      wk%u = wk%av / wk%na; wk%tv = wk%vv
+      call chain(op, wk, et, uu, qt, z, nlev, wk%nv, gt, fm, m, dump=hd)
+      q0 = wk%na**2 * gt; q1a = wk%na * fm
+      write (hd, '(a,4i5,a,2i5,2es24.15,2es24.15)') '# chain', cd_tag, iv, '  v', nlev, max(nlev, cd_steps), z, wk%nv, oc
+      wk%u = wk%vv / wk%nv; wk%tv = wk%av
+      call chain(op, wk, et, uu, qt, z, nlev, wk%na, gt, fm, m, dump=hd)
+    else
+      wk%u = wk%av / wk%na; wk%tv = wk%vv
+      call chain(op, wk, et, uu, qt, z, nlev, wk%nv, gt, fm, m)
+      q0 = wk%na**2 * gt; q1a = wk%na * fm
+      wk%u = wk%vv / wk%nv; wk%tv = wk%av
+      call chain(op, wk, et, uu, qt, z, nlev, wk%na, gt, fm, m)
+    end if
     q2 = wk%nv**2 * gt; q1b = wk%nv * fm
     fm = 0.5_dp * (q1a + q1b)
     bk(2) = q2
@@ -429,10 +576,10 @@ contains
     oc = ed%o(iv, ed%central)
     do s = 1, ed%ns                                   ! et = z ea + eb, u = z ua + ub, Qt = z qa + qb (ed3_coefs)
       do l = 1, 9
-        cf(l, s, 1) = ed%dc(l) / ed%del(l, s); cf(l, s, 2) = -cf(l, s, 1) * ed%enu(l, s)
+        cf(l, s, 1) = ed3_scale(ed, l, s) / ed%del(l, s); cf(l, s, 2) = -cf(l, s, 1) * ed%enu(l, s)
         cf(l, s, 3) = ed%o(l, s);              cf(l, s, 4) = -ed%o(l, s) * ed%enu(l, s)
-        cf(l, s, 5) = -ed%del(l, s) / ed%dc(l) * ed%p(l, s)
-        cf(l, s, 6) = ed%del(l, s) / ed%dc(l) * (ed%o(l, s) + ed%p(l, s) * ed%enu(l, s))
+        cf(l, s, 5) = -ed%del(l, s) / ed3_scale(ed, l, s) * ed%p(l, s)
+        cf(l, s, 6) = ed%del(l, s) / ed3_scale(ed, l, s) * (ed%o(l, s) + ed%p(l, s) * ed%enu(l, s))
       end do
     end do
     call chain_blk(op, bw, cf, zs, nlev, ws%av / ws%na, ws%vv, ws%nv, gt, fm)
