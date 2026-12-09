@@ -66,8 +66,7 @@ module asr_class_scf
   use asr_edc
   use asr_ed3
   use asr_augblk, only: blk_work_t, blk_work_init, blk_nbmax
-  use asr_chain, only: ed_depth_tol, ed_nchain, ed_nlev, ed_nfall, ed_tail, chain_teams, chain_vec_par, ed_ef_ref, &
-                       ed_resolve, ed_maxlev, ed_nres, ed_mmax
+  use asr_chain, only: ed_depth_tol, ed_nchain, ed_nlev, ed_nfall, ed_tail, chain_teams, chain_vec_par, ed_ef_ref
   !$ use omp_lib, only: omp_get_max_threads, omp_set_num_threads, omp_get_max_active_levels, omp_set_max_active_levels
   use asr_crystal, only: structure_t, ws_radius, in_first_shell, nearest_atom_distance, geo_tol
   use asr_crystal_symmetry, only: symop_t, space_group, is_monomial, orbital_matrix, orbital_groups, reduction_ops
@@ -107,10 +106,6 @@ module asr_class_scf
     integer :: maxit = 60, mix_history = 6, nspin = 1
     logical :: relativistic = .true.
     real(dp) :: ed_eta = 0.01_dp, fermi_kt = 0.001_dp, depth_tol = 1.0e-5_dp
-    !> resolution depth (asr_chain::ed_resolve): a chain that reaches recursion_steps continues until it resolves its energy to
-    !> resolve_eps (0: off), at most to max_steps (0: 4 recursion_steps)
-    real(dp) :: resolve_eps = 0.0_dp
-    integer :: max_steps = 0
     character(len=16) :: ed_metric = 'central'          !! asr_ed3::ed3_metric: scale of the ed3 chains (central, sublattice, gamma)
     !> after the last iteration, evaluate E_total again with the chains cut by 4 and 8 steps (fermi_kt > 0; two extra passes)
     logical :: energy_depth_check = .true.
@@ -542,8 +537,6 @@ contains
     call anderson_init(mixer, nx, inp%mix_history)
     allocate (mom(ncomp, 2, 0:2, 0:2), dosef(ncomp, 2, 0:2), qch(ncomp, 2, 0:2), dsm(ncomp, 2, 0:2, 0:2))
     ed_depth_tol = inp%depth_tol; ed_tail = inp%ed_tail
-    ed_resolve = 0.0_dp; if (inp%resolve_eps > 0.0_dp) ed_resolve = log(1.0_dp / inp%resolve_eps)
-    ed_maxlev = inp%max_steps
     ed3_metric = inp%ed_metric
     call ex_reset()
     ef = maxval(enu(2, 1:nsp, :)) + 0.35_dp
@@ -562,7 +555,7 @@ contains
     want_probe = inp%fermi_kt > 0.0_dp .and. inp%energy_depth_check .and. inp%ef_scan == 0
     do it = 1, inp%maxit + size(eprobe)
       if (it > inp%maxit .and. .not. probing) exit
-      ed_nchain = 0; ed_nlev = 0; ed_nfall = 0; ed_nres = 0; ed_mmax = 0; res%nclamp = 0; res%nfloor = 0
+      ed_nchain = 0; ed_nlev = 0; ed_nfall = 0; res%nclamp = 0; res%nfloor = 0
       if (.not. probing) then
         cr_pre = cr; enu_pre = enu
         if (allocated(hubv)) hubv_pre = hubv
@@ -899,8 +892,6 @@ contains
             qch(p, 1:nsp, hubbard_l), hubo(1:nsp, p), hubv(1:nsp, p)
         end do
         if (ed_nchain > 0) print '(a,f6.1,a,i0,a)', '      mean recursion depth used ', real(ed_nlev, dp) / real(ed_nchain, dp), ' of ', nlev, ' levels'
-        if (ed_nres > 0) print '(a,i0,a,i0,a,i0)', '      resolution depth: ', ed_nres, ' of ', ed_nchain, &
-          ' chains went beyond recursion_steps, deepest ', ed_mmax
         if (ed_nfall > 0) print '(a,i0,a,i0,a)', '      bp tail fixed point failed (hull used) in ', ed_nfall, ' of ', ed_nchain, ' chains'
         if (ed3) then
           do p = 1, ncomp

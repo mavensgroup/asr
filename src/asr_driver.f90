@@ -487,8 +487,7 @@ contains
                             'contour_points  ', 'cluster_radius  ', 'inversion_radius', 'ed_terminator   ', 'fermi_kt        ', &
                             'fermi_poles     ', 'depth_tol       ', 'ef_scan         ', 'ef_scan_step    ', 'ef_scan_center  ', &
                             'ef_scan_dump    ', 'route           ', 'alpha_scale     ', 'energy_block    ', 'ef_linear_max   ', &
-                            'common_alpha    ', 'depth_check     ', 'resolve_eps     ', 'max_steps       ', &
-                            'ed_metric       '], &
+                            'common_alpha    ', 'depth_check     ', 'ed_metric       '], &
                    '[asr]', msg)
     if (len(msg) > 0) return
     call get_value(child, 'levels', inp%ci%nlevels, 4)
@@ -506,16 +505,10 @@ contains
     call get_value(child, 'fermi_poles', inp%ci%fermi_poles, 0)
     call get_value(child, 'depth_tol', inp%ci%depth_tol, inp%ci%depth_tol)
     call get_value(child, 'depth_check', inp%ci%energy_depth_check, .true.)
-    call get_value(child, 'resolve_eps', inp%ci%resolve_eps, inp%ci%resolve_eps)
-    if (inp%ci%resolve_eps < 0.0_dp .or. inp%ci%resolve_eps >= 1.0_dp) then
-      msg = '[asr] resolve_eps must be 0 (off) or in (0, 1)'; return
-    end if
-    call get_value(child, 'max_steps', inp%ci%max_steps, 0)
     call get_value(child, 'ed_metric', xcs, 'central'); inp%ci%ed_metric = xcs
     if (xcs /= 'central' .and. xcs /= 'sublattice' .and. xcs /= 'gamma') then
       msg = "[asr] ed_metric must be 'central', 'sublattice' or 'gamma'"; return
     end if
-    if (inp%ci%max_steps < 0) then; msg = '[asr] max_steps must be >= 0 (0: 4 recursion_steps)'; return; end if
     call get_value(child, 'ef_scan', inp%ci%ef_scan, 0)
     call get_value(child, 'ef_scan_step', inp%ci%ef_scan_step, inp%ci%ef_scan_step)
     call get_value(child, 'ef_scan_center', inp%ci%ef_scan_center, inp%ci%ef_scan_center)
