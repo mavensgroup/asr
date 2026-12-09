@@ -107,6 +107,9 @@ module asr_class_scf
     logical :: relativistic = .true.
     real(dp) :: ed_eta = 0.01_dp, fermi_kt = 0.001_dp, depth_tol = 1.0e-5_dp
     character(len=16) :: ed_metric = 'central'          !! asr_ed3::ed3_metric: scale of the ed3 chains (central, sublattice, gamma)
+    !> asr_ed3::ed3_chain_tol: window stopping rule of the ed3 chains on the contour, Ry and electrons per site per node
+    !> (0: off, every chain runs recursion_steps; > 0: recursion_steps is the cap)
+    real(dp) :: chain_tol = 0.0_dp
     !> after the last iteration, evaluate E_total again with the chains cut by 4 and 8 steps (fermi_kt > 0; two extra passes)
     logical :: energy_depth_check = .true.
     integer :: fermi_poles = 0
@@ -537,7 +540,7 @@ contains
     call anderson_init(mixer, nx, inp%mix_history)
     allocate (mom(ncomp, 2, 0:2, 0:2), dosef(ncomp, 2, 0:2), qch(ncomp, 2, 0:2), dsm(ncomp, 2, 0:2, 0:2))
     ed_depth_tol = inp%depth_tol; ed_tail = inp%ed_tail
-    ed3_metric = inp%ed_metric
+    ed3_metric = inp%ed_metric; ed3_chain_tol = inp%chain_tol
     call ex_reset()
     ef = maxval(enu(2, 1:nsp, :)) + 0.35_dp
     if (ef_in < huge(1.0_dp)) ef = ef_in                 ! E_F of the start potential's run
@@ -555,7 +558,7 @@ contains
     want_probe = inp%fermi_kt > 0.0_dp .and. inp%energy_depth_check .and. inp%ef_scan == 0
     do it = 1, inp%maxit + size(eprobe)
       if (it > inp%maxit .and. .not. probing) exit
-      ed_nchain = 0; ed_nlev = 0; ed_nfall = 0; res%nclamp = 0; res%nfloor = 0
+      ed_nchain = 0; ed_nlev = 0; ed_nfall = 0; res%nclamp = 0; res%nfloor = 0; ed3_nwin = 0; ed3_ncap = 0
       if (.not. probing) then
         cr_pre = cr; enu_pre = enu
         if (allocated(hubv)) hubv_pre = hubv
@@ -892,6 +895,8 @@ contains
             qch(p, 1:nsp, hubbard_l), hubo(1:nsp, p), hubv(1:nsp, p)
         end do
         if (ed_nchain > 0) print '(a,f6.1,a,i0,a)', '      mean recursion depth used ', real(ed_nlev, dp) / real(ed_nchain, dp), ' of ', nlev, ' levels'
+        if (ed3 .and. ed3_chain_tol > 0.0_dp) print '(a,es8.1,a,i0,a,i0,a)', '      window stop (chain_tol ', ed3_chain_tol, &
+          '): ', ed3_nwin, ' chains stopped early, ', ed3_ncap, ' at the cap'
         if (ed_nfall > 0) print '(a,i0,a,i0,a)', '      bp tail fixed point failed (hull used) in ', ed_nfall, ' of ', ed_nchain, ' chains'
         if (ed3) then
           do p = 1, ncomp
@@ -1093,7 +1098,7 @@ contains
       end if
       allocate (gb(nq + 1, nomax, ncomp, nsp, 0:3))
       call chain_dump_open(efv)
-      call chain_greens(zq, gz, gb)
+      call chain_greens(zq, gz, gb, wq=wq(1:nq), efv=efv)
       call chain_dump_close()
       call node_dump(efv, zq, wq, nq, gb)
       call crystal_dump(efv, zq, wq, nq)
@@ -1414,18 +1419,20 @@ contains
     !> G + 2 o hG + p hGh, and gb(.., 0:3) gets the blocks of ed3_blocks.  With MPI each rank computes its share of the chain
     !> tasks (chain_worker) and holds zeros elsewhere; one sum over the ranks then gives every rank the full arrays.  Each entry
     !> has one non-zero term, so the sum is exact and the same on every rank in any reduction order.
-    subroutine chain_greens(zs, gz, gb, tbk)
+    subroutine chain_greens(zs, gz, gb, tbk, wq, efv)
       complex(dp), intent(in) :: zs(:)
       complex(dp), intent(out) :: gz(:, :, :, :)
       complex(dp), intent(out), optional :: gb(:, :, :, :, 0:)
       integer, intent(in), optional :: tbk           !! timer bucket (asr_runstats); default tb_chains
+      complex(dp), intent(in), optional :: wq(:)     !! ed3 window rule: contour weights of zs(1:size(wq)) (later nodes have none)
+      real(dp), intent(in), optional :: efv          !! ed3 window rule: E_F of the contour
       type(class_alloy_t), allocatable :: ms(:, :)
       type(edn_t), allocatable :: es(:, :)
       type(ed3_t), allocatable :: e3(:, :)
       integer :: gg, pp_, nbe, kp, ib, nth, nout, nin, nmy, ntg_, t_, lvl
       real(dp) :: tw0
       complex(dp), allocatable :: trk(:)
-      integer(8) :: cnt0(3), cnt(3)
+      integer(8) :: cnt0(5), cnt(5)
       ib = tb_chains; if (present(tbk)) ib = tbk
       call timer_start(res%timer, ib)
       allocate (ms(ncomp, nsp), es(ncomp, nsp), e3(ncomp, nsp))
@@ -1451,7 +1458,7 @@ contains
       if (par_size() > 1) then
         gz = (0.0_dp, 0.0_dp)
         if (present(gb)) gb = (0.0_dp, 0.0_dp)
-        cnt0 = [ed_nchain, ed_nlev, ed_nfall]
+        cnt0 = [ed_nchain, ed_nlev, ed_nfall, ed3_nwin, ed3_ncap]
       end if
       ! threads: when this rank holds fewer chains than threads, teams of nin threads share the matrix-vector products of one
       ! chain (asr_chain::chain_teams; nested OpenMP, the inner loops of asr_augcls).  Otherwise one thread per chain, as before.
@@ -1481,7 +1488,7 @@ contains
       chain_vec_par = nin > 1                                 ! the element-wise chain loops: parallel only inside a team
       !$omp parallel num_threads(nout)
       !$ if (nin > 1) call omp_set_num_threads(nin)
-      call chain_worker(zs, ms, es, e3, nbe, gz, gb)
+      call chain_worker(zs, ms, es, e3, nbe, gz, gb, wq, efv)
       !$omp end parallel
       chain_vec_par = .true.
       !$ if (nin > 1) call omp_set_max_active_levels(lvl)
@@ -1497,9 +1504,10 @@ contains
         if (allocated(dmp_a)) then
           call par_sum_z(dmp_a, size(dmp_a)); call par_sum_z(dmp_b, size(dmp_b)); call par_sum_i(dmp_m, size(dmp_m))
         end if
-        cnt = [ed_nchain, ed_nlev, ed_nfall] - cnt0
-        call par_sum_i8(cnt, 3)
+        cnt = [ed_nchain, ed_nlev, ed_nfall, ed3_nwin, ed3_ncap] - cnt0
+        call par_sum_i8(cnt, 5)
         ed_nchain = cnt0(1) + cnt(1); ed_nlev = cnt0(2) + cnt(2); ed_nfall = cnt0(3) + cnt(3)
+        ed3_nwin = cnt0(4) + cnt(4); ed3_ncap = cnt0(5) + cnt(5)
       end if
       call timer_stop(res%timer, ib, int(size(zs), i8) * int(sum(norb(pcl)) * nsp, i8))
     end subroutine chain_greens
@@ -1519,8 +1527,10 @@ contains
 
     !> one thread's share of the chains (called inside the parallel region; locals are private): a private copy of the class
     !> operator per sublattice with its own work space, re-parametrised / re-frozen / re-started only when the chain needs it
-    subroutine chain_worker(zs, ms, es, e3, nbe, gz, gb)
+    subroutine chain_worker(zs, ms, es, e3, nbe, gz, gb, wq, efv)
       complex(dp), intent(in) :: zs(:)
+      complex(dp), intent(in), optional :: wq(:)
+      real(dp), intent(in), optional :: efv
       type(class_alloy_t), intent(in) :: ms(:, :)
       type(edn_t), intent(in) :: es(:, :)
       type(ed3_t), intent(in) :: e3(:, :)
@@ -1532,15 +1542,18 @@ contains
       type(ed3_work_t), allocatable :: lw3(:)
       type(blk_work_t), allocatable :: lbw(:)
       logical :: newstart(ncls)
-      complex(dp) :: bk(0:3)
-      complex(dp), allocatable :: bkb(:, :)
+      complex(dp) :: bk(0:3), sw(3)
+      complex(dp), allocatable :: bkb(:, :), swb(:, :)
+      logical :: wrule
       integer :: cur(3, ncls), t, nz, j, o, gg, pp_, kp, ks, nbk, jb, j1, j2, iv, ntg, rk, nr
       nz = size(zs)
       nbk = 1; if (nbe > 0) nbk = (nz + nbe - 1) / nbe        ! blocks per (start orbital, component, spin)
       ntg = merge(nz, nbk, nbe == 0)                          ! tasks per (start orbital, component, spin)
       rk = par_rank(); nr = par_size()
       allocate (lop(ncls), lwk(ncls), lw3(ncls), lbw(ncls)); cur = -1; newstart = .true.
-      if (nbe > 0) allocate (bkb(0:3, nbe))
+      if (nbe > 0) allocate (bkb(0:3, nbe), swb(3, nbe))
+      wrule = .false.
+      if (present(wq) .and. present(efv)) wrule = ed3 .and. ed3_chain_tol > 0.0_dp
       !$omp do schedule(dynamic)
       do t = 1, ntg * nomax * ncomp * nsp
         ! MPI: this rank's share, cyclic in t; the shift by the group index rotates the energies over the ranks, so that no
@@ -1585,11 +1598,32 @@ contains
           if (newstart(kp)) then; call ed3_start(lop(kp), lw3(kp), e3(pp_, gg), iv); newstart(kp) = .false.; end if
           if (nbe == 0) then
             cd_tag = [gg, pp_, o]
-            call ed3_blocks(lop(kp), lw3(kp), e3(pp_, gg), zs(j1), iv, nlev, bk)
+            if (wrule .and. j1 <= size(wq)) then
+              ! window rule weight (W w_j, E_nu - E_F, p^gamma); W = spin factor x component weight x orbital weight, as in
+              ! the band energy and the charges
+              sw = [fs * w(pp_) * worbk(o, kp) * wq(j1), cmplx(e3(pp_, gg)%enu(iv, pp_) - efv, 0.0_dp, dp), &
+                    cmplx(e3(pp_, gg)%p(iv, pp_) - e3(pp_, gg)%o(iv, pp_)**2, 0.0_dp, dp)]
+              call ed3_blocks(lop(kp), lw3(kp), e3(pp_, gg), zs(j1), iv, nlev, bk, sw)
+            else
+              call ed3_blocks(lop(kp), lw3(kp), e3(pp_, gg), zs(j1), iv, nlev, bk)
+            end if
             gz(j1, o, pp_, gg) = bk(0) + 2.0_dp * e3(pp_, gg)%o(iv, pp_) * bk(1) + e3(pp_, gg)%p(iv, pp_) * bk(2)
             if (present(gb)) gb(j1, o, pp_, gg, :) = bk
           else
-            call ed3_blocks_blk(lop(kp), lw3(kp), lbw(kp), e3(pp_, gg), zs(j1:j2), iv, nlev, bkb(:, 1:j2 - j1 + 1))
+            if (wrule) then
+              do j = j1, j2
+                if (j <= size(wq)) then
+                  swb(:, j - j1 + 1) = [fs * w(pp_) * worbk(o, kp) * wq(j), cmplx(e3(pp_, gg)%enu(iv, pp_) - efv, 0.0_dp, dp), &
+                                        cmplx(e3(pp_, gg)%p(iv, pp_) - e3(pp_, gg)%o(iv, pp_)**2, 0.0_dp, dp)]
+                else                                    ! no weight (DOS probe): a window that never closes keeps the cap
+                  swb(:, j - j1 + 1) = [(1.0e30_dp, 0.0_dp), (1.0_dp, 0.0_dp), (1.0_dp, 0.0_dp)]
+                end if
+              end do
+              call ed3_blocks_blk(lop(kp), lw3(kp), lbw(kp), e3(pp_, gg), zs(j1:j2), iv, nlev, bkb(:, 1:j2 - j1 + 1), &
+                                  swb(:, 1:j2 - j1 + 1))
+            else
+              call ed3_blocks_blk(lop(kp), lw3(kp), lbw(kp), e3(pp_, gg), zs(j1:j2), iv, nlev, bkb(:, 1:j2 - j1 + 1))
+            end if
             gz(j1:j2, o, pp_, gg) = bkb(0, 1:j2 - j1 + 1) + 2.0_dp * e3(pp_, gg)%o(iv, pp_) * bkb(1, 1:j2 - j1 + 1) &
                                     + e3(pp_, gg)%p(iv, pp_) * bkb(2, 1:j2 - j1 + 1)
             if (present(gb)) then

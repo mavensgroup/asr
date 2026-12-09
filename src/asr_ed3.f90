@@ -23,6 +23,7 @@ module asr_ed3
   public :: ed3_t, ed3_work_t, ed3_work_init, ed3_setup, ed3_start, ed3_blocks, ed3_kmul, ed3_coefs, ed3_blocks_blk
   public :: ex_nsolve, ex_nmv, ex_nfail, ex_resmax, ex_leakmax, ex_asymmax, ex_tol, ex_reset
   public :: ed3_metric, ed3_scale, ed3_dump_begin, ed3_dump_end, cd_tag, cd_unit
+  public :: ed3_chain_tol, ed3_nwin, ed3_ncap, galerkin_gf
 
   !> Chain dump (diagnostic; asr_class_scf opens it with ASR_CHAIN_DUMP).  While cd_unit /= 0, every ed3_blocks call at a node
   !> with Im z < cd_imz runs both chains to cd_steps (the value returned still uses nlev steps) and writes, per chain, a header
@@ -56,6 +57,21 @@ module asr_ed3
   !> metric; the convergence of the chains does.  With 'central' the states near E_F on chains centred on a species with a
   !> small D (empty spheres) have a small weight o_k = psi^T dK'/dE psi and sit at eta o_k from the axis instead of eta.
   character(len=16) :: ed3_metric = 'central'
+
+  !> Window stopping rule (key [asr] chain_tol; 0: off, every chain runs nlev steps as before).  ed3_blocks gets the weight of
+  !> its node in the energy and in the charges, sw = (W w_j, E_nu - E_F, p^gamma) with W = component weight x spin factor x
+  !> orbital weight and w_j the contour weight.  Each chain then follows its own share of the node's contributions,
+  !>   energy  -Im{W w_j [q1 + (E_nu - E_F)(q0 + p^gamma q2)]} / pi,   charge  -Im{W w_j (q0 + p^gamma q2)} / pi,
+  !> from its Galerkin value (no tail) at every win_step steps, and stops at the first depth m >= win_m0 where both shares
+  !> stayed within chain_tol / 2 over the last win_len steps.  The change over the window is exact algebra: with Galerkin
+  !> solutions x_m, r_m = a - K' x_m, q_{m+d} - q_m = r_m^T (x_{m+d} - x_m), the error q - q_m along the next d Krylov
+  !> directions; the part left out, r_{m+d}^T K'^-1 r_{m+d}, falls with ||r_{m+d}||^2 (Strakos and Tichy, SIAM J. Sci.
+  !> Comput. 33 (2011)).  nlev is the cap.  The value returned is the tail value at the stopping depth, as without the rule.
+  !> Nodes without a weight (the DOS probe) keep nlev steps.  ed3_nwin counts chains stopped by the rule, ed3_ncap chains
+  !> that reached the cap with the rule on.
+  real(dp) :: ed3_chain_tol = 0.0_dp
+  integer, parameter :: win_m0 = 24, win_step = 4, win_len = 16, win_n = win_len / win_step + 1
+  integer(8) :: ed3_nwin = 0, ed3_ncap = 0
 
   type :: ed3_t
     integer :: ns = 0, central = 0
@@ -283,7 +299,7 @@ contains
 
   !> One complex-symmetric Lanczos chain on H_eff = z - K' from wk%u (wk%u^T wk%u = 1): g = <start| (z - H_eff)^-1 |start> and
   !> f = <tv| (z - H_eff)^-1 |start>, with the tail of cf_species.  tnorm = |tv| sets the scale of the depth test on f.
-  subroutine chain(op, wk, et, uu, qt, z, nlev, tnorm, g, f, m, dump)
+  subroutine chain(op, wk, et, uu, qt, z, nlev, tnorm, g, f, m, dump, cw)
     type(augcls_op), intent(in) :: op
     type(ed3_work_t), intent(inout) :: wk
     complex(dp), intent(in) :: et(:, :), uu(:, :), qt(:, :), z
@@ -292,12 +308,16 @@ contains
     complex(dp), intent(out) :: g, f
     integer, intent(out) :: m
     character(len=*), intent(in), optional :: dump     !! chain dump: run to cd_steps, write with this header (see cd_unit)
+    complex(dp), intent(in), optional :: cw(3)         !! window rule: energy share cw(1) g + cw(2) f, charge share cw(3) g
     complex(dp), allocatable :: a(:), b(:), c(:)
-    complex(dp) :: gtry, ftry, gprev, fprev, ak, bk
+    complex(dp) :: gtry, ftry, gprev, fprev, ak, bk, he(win_n), hq(win_n)
     real(dp), allocatable :: un(:)
-    integer :: k, i, kc
-    logical :: closed, dmp
+    integer :: k, i, kc, nh
+    logical :: closed, dmp, win, wstop
     dmp = present(dump)
+    win = .false.
+    if (present(cw)) win = ed3_chain_tol > 0.0_dp .and. .not. dmp
+    nh = 0; wstop = .false.
     kc = nlev
     if (dmp) then; kc = max(nlev, cd_steps); allocate (un(kc + 1)); end if   ! full depth, no stop
     allocate (a(kc), b(kc), c(kc))
@@ -320,7 +340,13 @@ contains
       a(k) = sum(wk%u * wk%w)
       m = k
       if (k == kc .and. .not. dmp) exit                    ! a dump finishes the last step: it writes ||u_kc+1||
-      if (ed_depth_tol > 0.0_dp .and. k >= 8 .and. mod(k, 4) == 0 .and. .not. dmp) then
+      if (win) then
+        if (k >= win_m0 - win_len .and. mod(k, win_step) == 0) then
+          call galerkin_gf(a, b, c, k, z, gtry, ftry)
+          call window_push(he, hq, nh, cw(1) * gtry + cw(2) * ftry, cw(3) * gtry)
+          if (k >= win_m0 .and. window_ok(he, hq, nh)) then; wstop = .true.; exit; end if
+        end if
+      else if (ed_depth_tol > 0.0_dp .and. k >= 8 .and. mod(k, 4) == 0 .and. .not. dmp) then
         call cf_species(a, b, c, k, z, gtry, ftry)
         if (k > 8) then
           if (abs(gtry - gprev) <= ed_depth_tol * abs(gtry) .and. &
@@ -371,12 +397,66 @@ contains
     ed_nchain = ed_nchain + 1
     !$omp atomic
     ed_nlev = ed_nlev + m
+    if (wstop) then
+      !$omp atomic
+      ed3_nwin = ed3_nwin + 1
+    else if (win .and. .not. closed) then
+      !$omp atomic
+      ed3_ncap = ed3_ncap + 1
+    end if
     if (closed) then
       call cf_closed(a, b, c, m, z, g, f)
     else
       call cf_species(a, b, c, m, z, g, f)
     end if
   end subroutine chain
+
+  !> Galerkin values of a chain at depth m, without a tail: y = (z - T_m)^-1 e_1 with T_m the tridiagonal a(1:m), b(1:m-1);
+  !> g = y_1, f = sum_k c_k y_k (Thomas algorithm, O(m))
+  pure subroutine galerkin_gf(a, b, c, m, z, g, f)
+    complex(dp), intent(in) :: a(:), b(:), c(:), z
+    integer, intent(in) :: m
+    complex(dp), intent(out) :: g, f
+    complex(dp) :: cq(m), rq(m), y(m), den
+    integer :: i
+    den = z - a(1)
+    cq(1) = (0.0_dp, 0.0_dp); if (m > 1) cq(1) = -b(1) / den
+    rq(1) = 1.0_dp / den
+    do i = 2, m
+      den = (z - a(i)) + b(i - 1) * cq(i - 1)
+      cq(i) = (0.0_dp, 0.0_dp); if (i < m) cq(i) = -b(i) / den
+      rq(i) = b(i - 1) * rq(i - 1) / den
+    end do
+    y(m) = rq(m)
+    do i = m - 1, 1, -1
+      y(i) = rq(i) - cq(i) * y(i + 1)
+    end do
+    g = y(1); f = sum(c(1:m) * y)
+  end subroutine galerkin_gf
+
+  !> window rule: append the energy and charge shares of the newest check (the oldest drops out after win_n)
+  pure subroutine window_push(he, hq, nh, xe, xq)
+    complex(dp), intent(inout) :: he(win_n), hq(win_n)
+    integer, intent(inout) :: nh
+    complex(dp), intent(in) :: xe, xq
+    if (nh == win_n) then
+      he(1:win_n - 1) = he(2:win_n); hq(1:win_n - 1) = hq(2:win_n)
+    else
+      nh = nh + 1
+    end if
+    he(nh) = xe; hq(nh) = xq
+  end subroutine window_push
+
+  !> window rule: every share of the window lies within chain_tol / 2 of the newest (|.| / pi bounds the change of -Im(.) / pi)
+  pure logical function window_ok(he, hq, nh)
+    complex(dp), intent(in) :: he(win_n), hq(win_n)
+    integer, intent(in) :: nh
+    real(dp), parameter :: pi = 3.14159265358979323846_dp
+    window_ok = .false.
+    if (nh < win_n) return
+    window_ok = maxval(abs(he(1:win_n - 1) - he(win_n))) / pi <= 0.5_dp * ed3_chain_tol .and. &
+                maxval(abs(hq(1:win_n - 1) - hq(win_n))) / pi <= 0.5_dp * ed3_chain_tol
+  end function window_ok
 
   !> the chain closed (the Krylov space is exhausted): the fraction is exact, no tail
   pure subroutine cf_closed(a, b, c, m, z, g, f)
@@ -401,14 +481,15 @@ contains
   !>   bk(0) = G_11,  bk(1) = (hG)_11,  bk(2) = (hGh)_11,  bk(3) = q1 from the |a> chain - q1 from the |v> chain (0 when exact),
   !> so that q0 = bk(0) + 2 o bk(1) + o^2 bk(2), q1 = bk(1) + o bk(2), q2 = bk(2).  iv is the start component, op carries
   !> ed3_setup's parameters with the start site frozen to the central species.
-  subroutine ed3_blocks(op, wk, ed, z, iv, nlev, bk)
+  subroutine ed3_blocks(op, wk, ed, z, iv, nlev, bk, sw)
     type(augcls_op), intent(in) :: op
     type(ed3_work_t), intent(inout) :: wk
     type(ed3_t), intent(in) :: ed
     complex(dp), intent(in) :: z
     integer, intent(in) :: iv, nlev
     complex(dp), intent(out) :: bk(0:3)
-    complex(dp) :: et(9, ed%ns), uu(9, ed%ns), qt(9, ed%ns), gt, fm, q0, q1a, q1b, q2
+    complex(dp), intent(in), optional :: sw(3)       !! window rule: (W w_j, E_nu - E_F, p^gamma) of the node (see ed3_chain_tol)
+    complex(dp) :: et(9, ed%ns), uu(9, ed%ns), qt(9, ed%ns), gt, fm, q0, q1a, q1b, q2, cwa(3), cwv(3)
     real(dp) :: oc, lmin, lmax
     integer :: m
     character(len=200) :: hd
@@ -430,6 +511,15 @@ contains
       write (hd, '(a,4i5,a,2i5,2es24.15,2es24.15)') '# chain', cd_tag, iv, '  v', nlev, max(nlev, cd_steps), z, wk%nv, oc
       wk%u = wk%vv / wk%nv; wk%tv = wk%av
       call chain(op, wk, et, uu, qt, z, nlev, wk%na, gt, fm, m, dump=hd)
+    else if (present(sw) .and. ed3_chain_tol > 0.0_dp) then
+      ! the a chain carries q0 and half of q1, the v chain q2 and the other half
+      cwa = [sw(1) * sw(2) * wk%na**2, 0.5_dp * sw(1) * wk%na, sw(1) * wk%na**2]
+      cwv = [sw(1) * sw(2) * sw(3) * wk%nv**2, 0.5_dp * sw(1) * wk%nv, sw(1) * sw(3) * wk%nv**2]
+      wk%u = wk%av / wk%na; wk%tv = wk%vv
+      call chain(op, wk, et, uu, qt, z, nlev, wk%nv, gt, fm, m, cw=cwa)
+      q0 = wk%na**2 * gt; q1a = wk%na * fm
+      wk%u = wk%vv / wk%nv; wk%tv = wk%av
+      call chain(op, wk, et, uu, qt, z, nlev, wk%na, gt, fm, m, cw=cwv)
     else
       wk%u = wk%av / wk%na; wk%tv = wk%vv
       call chain(op, wk, et, uu, qt, z, nlev, wk%nv, gt, fm, m)
@@ -550,7 +640,7 @@ contains
 
   !> ed3_blocks for a block of energies zs(1:nb) in lock step (asr_augblk).  ws holds the start vectors of ed3_start, bw the block
   !> work space (bw%nb >= nb); bk(0:3, j) as ed3_blocks at zs(j).
-  subroutine ed3_blocks_blk(op, ws, bw, ed, zs, iv, nlev, bk)
+  subroutine ed3_blocks_blk(op, ws, bw, ed, zs, iv, nlev, bk, sw)
     type(augcls_op), intent(in) :: op
     type(ed3_work_t), intent(in) :: ws
     type(blk_work_t), intent(inout) :: bw
@@ -558,7 +648,9 @@ contains
     complex(dp), intent(in) :: zs(:)
     integer, intent(in) :: iv, nlev
     complex(dp), intent(out) :: bk(0:, :)
+    complex(dp), intent(in), optional :: sw(:, :)    !! window rule: sw(1:3, j) of energy zs(j) as in ed3_blocks
     real(dp) :: cf(9, ed%ns, 6), oc
+    complex(dp), allocatable :: cwa(:, :), cwv(:, :)
     complex(dp) :: gt(size(zs)), fm(size(zs)), q0(size(zs)), q1a(size(zs)), q1b(size(zs)), q2(size(zs))
     integer :: l, s, nb
     nb = size(zs)
@@ -572,9 +664,20 @@ contains
         cf(l, s, 6) = ed%del(l, s) / ed3_scale(ed, l, s) * (ed%o(l, s) + ed%p(l, s) * ed%enu(l, s))
       end do
     end do
-    call chain_blk(op, bw, cf, zs, nlev, ws%av / ws%na, ws%vv, ws%nv, gt, fm)
-    q0 = ws%na**2 * gt; q1a = ws%na * fm
-    call chain_blk(op, bw, cf, zs, nlev, ws%vv / ws%nv, ws%av, ws%na, gt, fm)
+    if (present(sw) .and. ed3_chain_tol > 0.0_dp) then
+      allocate (cwa(3, nb), cwv(3, nb))
+      cwa(1, :) = sw(1, 1:nb) * sw(2, 1:nb) * ws%na**2; cwa(2, :) = 0.5_dp * sw(1, 1:nb) * ws%na
+      cwa(3, :) = sw(1, 1:nb) * ws%na**2
+      cwv(1, :) = sw(1, 1:nb) * sw(2, 1:nb) * sw(3, 1:nb) * ws%nv**2; cwv(2, :) = 0.5_dp * sw(1, 1:nb) * ws%nv
+      cwv(3, :) = sw(1, 1:nb) * sw(3, 1:nb) * ws%nv**2
+      call chain_blk(op, bw, cf, zs, nlev, ws%av / ws%na, ws%vv, ws%nv, gt, fm, cwa)
+      q0 = ws%na**2 * gt; q1a = ws%na * fm
+      call chain_blk(op, bw, cf, zs, nlev, ws%vv / ws%nv, ws%av, ws%na, gt, fm, cwv)
+    else
+      call chain_blk(op, bw, cf, zs, nlev, ws%av / ws%na, ws%vv, ws%nv, gt, fm)
+      q0 = ws%na**2 * gt; q1a = ws%na * fm
+      call chain_blk(op, bw, cf, zs, nlev, ws%vv / ws%nv, ws%av, ws%na, gt, fm)
+    end if
     q2 = ws%nv**2 * gt; q1b = ws%nv * fm
     fm = 0.5_dp * (q1a + q1b)
     bk(2, 1:nb) = q2
@@ -585,18 +688,23 @@ contains
 
   !> chain for a block of energies: every member starts from s0 (s0^T s0 = 1); g_j = <s0|(z_j - H_eff)^-1|s0>,
   !> f_j = <tv|(z_j - H_eff)^-1|s0>, depth test and closure as in chain
-  subroutine chain_blk(op, bw, cf, zs, nlev, s0, tv, tnorm, g, f)
+  subroutine chain_blk(op, bw, cf, zs, nlev, s0, tv, tnorm, g, f, cw)
     type(augcls_op), intent(in) :: op
     type(blk_work_t), intent(inout) :: bw
     real(dp), intent(in) :: cf(:, :, :), tnorm
     complex(dp), intent(in) :: zs(:), s0(:), tv(:)
     integer, intent(in) :: nlev
     complex(dp), intent(out) :: g(:), f(:)
+    complex(dp), intent(in), optional :: cw(:, :)      !! window rule: cw(1:3, j) of member j (see chain)
     complex(dp) :: a(nlev, bw%nb), b(nlev, bw%nb), c(nlev, bw%nb), gtry, ftry, gprev(bw%nb), fprev(bw%nb), acc(bw%nb), zp(bw%nb)
+    complex(dp) :: he(win_n, bw%nb), hq(win_n, bw%nb)
     real(dp) :: keep(bw%nb)
-    integer :: k, nb, j, i, m(bw%nb)
-    logical :: act(bw%nb), closed(bw%nb)
+    integer :: k, nb, j, i, m(bw%nb), nh(bw%nb)
+    logical :: act(bw%nb), closed(bw%nb), win, wstop(bw%nb)
     nb = size(zs)
+    win = .false.
+    if (present(cw)) win = ed3_chain_tol > 0.0_dp
+    nh = 0; wstop = .false.
     zp(1:nb) = zs; zp(nb + 1:) = zs(nb)                       ! idle members pad a short block (zero rows throughout)
     a = (0.0_dp, 0.0_dp); b = (0.0_dp, 0.0_dp); c = (0.0_dp, 0.0_dp)
     gprev = (0.0_dp, 0.0_dp); fprev = (0.0_dp, 0.0_dp)
@@ -620,7 +728,16 @@ contains
           if (act(j)) then; a(k, j) = acc(j); m(j) = k; end if
         end do
         if (k == nlev) exit
-        if (ed_depth_tol > 0.0_dp .and. k >= 8 .and. mod(k, 4) == 0) then
+        if (win) then
+          if (k >= win_m0 - win_len .and. mod(k, win_step) == 0) then
+            do j = 1, nb
+              if (.not. act(j)) cycle
+              call galerkin_gf(a(:, j), b(:, j), c(:, j), k, zs(j), gtry, ftry)
+              call window_push(he(:, j), hq(:, j), nh(j), cw(1, j) * gtry + cw(2, j) * ftry, cw(3, j) * gtry)
+              if (k >= win_m0 .and. window_ok(he(:, j), hq(:, j), nh(j))) then; act(j) = .false.; wstop(j) = .true.; end if
+            end do
+          end if
+        else if (ed_depth_tol > 0.0_dp .and. k >= 8 .and. mod(k, 4) == 0) then
           do j = 1, nb
             if (.not. act(j)) cycle
             call cf_species(a(:, j), b(:, j), c(:, j), k, zs(j), gtry, ftry)
@@ -668,5 +785,11 @@ contains
     ed_nchain = ed_nchain + nb
     !$omp atomic
     ed_nlev = ed_nlev + sum(m(1:nb))
+    if (win) then
+      !$omp atomic
+      ed3_nwin = ed3_nwin + count(wstop(1:nb))
+      !$omp atomic
+      ed3_ncap = ed3_ncap + count(.not. wstop(1:nb) .and. .not. closed(1:nb))
+    end if
   end subroutine chain_blk
 end module asr_ed3

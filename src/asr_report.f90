@@ -187,6 +187,7 @@ module asr_report
     real(dp) :: alpha_scale = 1.0_dp
     character(len=16) :: terminator = 'hull'
     real(dp) :: depth_tol = 1.0e-5_dp
+    real(dp) :: chain_tol = 0.0_dp          !! window stopping rule of the ed3 chains (asr_ed3::ed3_chain_tol); 0: off
     integer :: contour_nodes = 0            !! all nodes of the occupation contour
     integer :: contour_main = 0             !! nodes on the main line
     integer :: contour_poles = 0            !! Matsubara poles (0: closed contour without Fermi smearing)
@@ -565,8 +566,13 @@ contains
         write (line, '(a,f8.5,a,f8.5,a,f8.5)') ' screening alpha    : s', r%alpha(0), '   p', r%alpha(1), '   d', r%alpha(2)
         call wline(u, line)
       end if
-      write (line, '(a,a,a,a,a)') ' terminator         : ', trim(r%terminator), ';  depth tolerance ', trim(esf(r%depth_tol, 1)), &
-        ' (relative)'
+      if (r%chain_tol > 0.0_dp) then
+        write (line, '(a,a,a,a,a,i0,a)') ' terminator         : ', trim(r%terminator), ';  window stop, chain_tol ', &
+          trim(esf(r%chain_tol, 1)), ' per node (cap ', r%nrec, ' steps)'
+      else
+        write (line, '(a,a,a,a,a)') ' terminator         : ', trim(r%terminator), ';  depth tolerance ', trim(esf(r%depth_tol, 1)), &
+          ' (relative)'
+      end if
       call wline(u, line)
       if (r%contour_poles > 0) then
         write (line, '(a,i0,a,i0,a,i0,a,a,a)') ' occupation contour : ', r%contour_nodes, ' nodes: main line ', r%contour_main, &

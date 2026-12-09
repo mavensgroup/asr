@@ -199,6 +199,38 @@ the scale:
 With `rank` truncation in an alloy, the saturated nodes use class means of the scaled
 coefficients. There the metrics can differ slightly.
 
+### Stopping the chains
+
+A fixed depth wastes steps far from the real axis. It may also stop short near it. With
+`chain_tol` > 0 each chain stops on its own error estimate instead. The Galerkin value of a
+chain at depth \(m\) is \(q_m=a^Tx_m\), with \(x_m\) in the Krylov space and the residual
+\(r_m=a-K'x_m\) orthogonal to it in the bilinear form. Then \(r_m^Tx_m=0\) and
+\(r_m^Tx_{m+d}=q_{m+d}-q_m\). So the change over \(d\) steps is
+\(q_{m+d}-q_m=r_m^T(x_{m+d}-x_m)\). This is the error \(q-q_m=r_m^TK'^{-1}r_m\) taken along the
+next \(d\) Krylov directions. The part left out is \(r_{m+d}^TK'^{-1}r_{m+d}\). It falls with
+\(\lVert r_{m+d}\rVert^2\). This is the estimate of Strakoš and Tichý for bilinear forms with
+non-Hermitian Lanczos.
+
+The chain follows its own share of the node's terms in the energy and the charge:
+
+\[
+-\tfrac1\pi\operatorname{Im}\,W w_j\bigl[q_1+(E_\nu-E_F)(q_0+p^\gamma q_2)\bigr],\qquad
+-\tfrac1\pi\operatorname{Im}\,W w_j\,(q_0+p^\gamma q_2).
+\]
+
+Here \(w_j\) is the contour weight and \(W\) the component, spin and orbital weight. The chain
+from \(|a\rangle\) carries \(q_0\) and half of \(q_1\). The chain from \(|v\rangle\) carries
+\(q_2\) and the other half. Every 4 steps from step 8 the code forms the Galerkin values (an
+\(O(m)\) tridiagonal solve). A chain stops at the first depth \(m\ge24\) where both shares
+stayed within `chain_tol`/2 over the last 16 steps. The value returned is the tail value at that
+depth. `recursion_steps` is the cap. The DOS probe and the thermal DOS keep the fixed depth.
+
+A rigorous bound exists too: \(|q-q_m|\le\lVert r_m\rVert^2/(\eta\lambda_\text{min}(O'))\). It
+holds, but in tests it overestimates the error by about four orders of magnitude. So it does
+not serve as a stopping test. A window of 8 steps is fooled by chains that oscillate. A window
+of 16 steps is not, in the same tests. The rule needs a metric in which the chains converge.
+With `central` some chains near the real axis do not converge even at 384 steps.
+
 ### Moments from two chains
 
 A sphere charge needs three central blocks, \(G_{11}\), \((hG)_{11}\) and \((hGh)_{11}\). The
@@ -320,6 +352,7 @@ negative values as not converged in the number of steps.
 |---|---|
 | `ed_terminator = "hull" \| "bp" \| "avg2"` | Tail of each energy's chain; default `hull`, which is the safe choice ([Recursion and terminators](recursion.html)) |
 | `depth_tol` | A chain stops early (from level 8, every 4 levels) when \(G\) changes by less than this (relative); `levels` is the maximum |
+| `chain_tol` | Route `ed3`: window stopping rule on the node's share of energy and charge; replaces `depth_tol` on the contour when set |
 | `contour_points` | Number of energies (and therefore chains) |
 | `fermi_kt` | Smeared occupations; makes \(N(E_F)\) smooth in the SCF |
 

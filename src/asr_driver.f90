@@ -487,7 +487,7 @@ contains
                             'contour_points  ', 'cluster_radius  ', 'inversion_radius', 'ed_terminator   ', 'fermi_kt        ', &
                             'fermi_poles     ', 'depth_tol       ', 'ef_scan         ', 'ef_scan_step    ', 'ef_scan_center  ', &
                             'ef_scan_dump    ', 'route           ', 'alpha_scale     ', 'energy_block    ', 'ef_linear_max   ', &
-                            'common_alpha    ', 'depth_check     ', 'ed_metric       '], &
+                            'common_alpha    ', 'depth_check     ', 'ed_metric       ', 'chain_tol       '], &
                    '[asr]', msg)
     if (len(msg) > 0) return
     call get_value(child, 'levels', inp%ci%nlevels, 4)
@@ -509,12 +509,15 @@ contains
     if (xcs /= 'central' .and. xcs /= 'sublattice' .and. xcs /= 'gamma') then
       msg = "[asr] ed_metric must be 'central', 'sublattice' or 'gamma'"; return
     end if
+    call get_value(child, 'chain_tol', inp%ci%chain_tol, 0.0_dp)
+    if (inp%ci%chain_tol < 0.0_dp) then; msg = '[asr] chain_tol must be >= 0 (0: off)'; return; end if
     call get_value(child, 'ef_scan', inp%ci%ef_scan, 0)
     call get_value(child, 'ef_scan_step', inp%ci%ef_scan_step, inp%ci%ef_scan_step)
     call get_value(child, 'ef_scan_center', inp%ci%ef_scan_center, inp%ci%ef_scan_center)
     call get_value(child, 'ef_scan_dump', xcs, ''); inp%ci%ef_scan_dump = xcs
     call get_value(child, 'route', xcs, 'edc'); inp%ci%route = xcs
     if (xcs /= 'edc' .and. xcs /= 'ed3') then; msg = "[asr] route must be 'edc' or 'ed3'"; return; end if
+    if (inp%ci%chain_tol > 0.0_dp .and. xcs /= 'ed3') then; msg = '[asr] chain_tol needs route = "ed3"'; return; end if
     call get_value(child, 'alpha_scale', inp%ci%alpha_scale, 1.0_dp)
     if (inp%ci%alpha_scale <= 0.0_dp) then; msg = '[asr] alpha_scale must be positive'; return; end if
     call get_value(child, 'energy_block', inp%ci%eblock, 0)
@@ -1331,7 +1334,7 @@ contains
     if (allocated(res%alpha_sub)) rep%alpha_sub = res%alpha_sub
     rep%alpha_scale = inp%ci%alpha_scale
     rep%terminator = inp%ci%ed_tail
-    rep%depth_tol = inp%ci%depth_tol
+    rep%depth_tol = inp%ci%depth_tol; rep%chain_tol = inp%ci%chain_tol
     ! occupation contour as asr_class_scf builds it (contour): Fermi function with poles, or a closed contour without smearing
     rep%contour_main = inp%ci%ncont
     if (inp%ci%fermi_kt > 0.0_dp) then

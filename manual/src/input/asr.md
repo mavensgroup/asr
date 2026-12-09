@@ -41,6 +41,7 @@ there is no size to converge. The key `supercell` of earlier versions is read an
 | `fermi_poles` | `0` | Matsubara poles enclosed (0 = automatic, range 0 to 200) |
 | `ed_terminator` | `hull` | Tail of each chain: `hull`, `bp`, `avg2`, `gap` (experimental, gapped spectra), `exact` (diagnostic: a converged linear solve on the cluster, route `ed3`, `energy_block = 0`). Keep `hull` ([Recursion and terminators](../theory/recursion.html)) |
 | `depth_tol` | `1e-5` | A chain stops early when \(G\) changes by less than this; `levels` is the maximum |
+| `chain_tol` | `0` | Route `ed3`: stop each contour chain when its share of the node's energy and charge has changed by less than this over the last 16 steps (Ry and electrons per site per node). 0 = off; with a value, `recursion_steps` is the cap ([Energy dependence](../theory/energy_dependent.html)) |
 | `ed_metric` | `central` | Route `ed3`: scale of the chains, `central`, `sublattice` or `gamma`. The moments do not depend on it; the convergence near the real axis does ([Energy dependence](../theory/energy_dependent.html)) |
 
 ### Route (Hamiltonian-dependent)

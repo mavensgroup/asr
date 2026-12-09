@@ -10,7 +10,8 @@
 !>  (B) block chains equal single-energy chains at the same length (the 1e-4 difference of B2 ed3 runs with energy_block);
 !>  (X) the exact reference of ed3_blocks (ed_tail = 'exact', a GMRES solve on the reduced operator) equals the dense solve;
 !>  (M) q0, q1, q2 do not depend on the metric of the chains (ed3_metric central, sublattice, gamma);
-!>  (D) the chain dump leaves the returned blocks unchanged; O' = dK'/dE is positive definite.
+!>  (D) the chain dump leaves the returned blocks unchanged; O' = dK'/dE is positive definite;
+!>  (W) the window stopping rule (ed3_chain_tol): node shares within the tolerance of the dense solve, chains stop early, off = same bits.
 program test_augcls_project
   use asr_kinds, only: dp
   use asr_augspace, only: graph_t
@@ -25,6 +26,7 @@ program test_augcls_project
   use asr_lmto_ham, only: potpar_t
   use asr_testing
   use asr_lapack, only: zgesv, zheev
+  use asr_chain, only: ed_nchain, ed_nlev
   implicit none
   integer, parameter :: lsup = 4, nlev = 144, iv = 5
   type(potpar_t) :: pp(2)
@@ -270,9 +272,77 @@ program test_augcls_project
     call check(lmin >= ow(1) * (1.0_dp - 1.0e-8_dp) .and. lmax <= ow(ndu) * (1.0_dp + 1.0e-8_dp), &
                'dumped O'' extremes lie inside the dense spectrum')
   end block
+  ! ---- (W) window stopping rule.  Near the real axis (Im z = 0.003) the shares of the node in the energy and the charge,
+  ! sw1 [q1 + d (q0 + p q2)] and sw1 (q0 + p q2), against the dense solve; the chains must stop before the cap; the rule off
+  ! (chain_tol = 0) with weights given must return the same bits as without them; block chains follow the same rule.
+  block
+    complex(dp) :: sw(3), bk0(0:3), bkw(0:3), bkx(0:3, 2), swb(3, 2), qd(3), zw(2)
+    real(dp) :: tol, ee, eq, eeb, eqb, dmean
+    integer :: k
+    tol = 1.0e-6_dp
+    zw = [cmplx(0.15_dp, 0.003_dp, dp), cmplx(0.16_dp, 0.003_dp, dp)]
+    sw = [(0.3_dp, 0.1_dp), (0.08_dp, 0.0_dp), (0.05_dp, 0.0_dp)]
+    call ed3_setup(mdl, pp, alpha, 1, e3)
+    call augcls_set_params(op, mdl); call augcls_freeze_site(op, 1, 1)
+    call augcls_set_params(opu, mdl); call augcls_freeze_site(opu, 1, 1)
+    call ed3_start(opu, w3u, e3, iv); call ed3_start(op, w3, e3, iv)
+    oc = e3%o(iv, 1)
+    ee = 0.0_dp; eq = 0.0_dp; eeb = 0.0_dp; eqb = 0.0_dp
+    ed3_chain_tol = 0.0_dp
+    call ed3_blocks(op, w3, e3, zw(1), iv, nlev, bk0)
+    call ed3_blocks(op, w3, e3, zw(1), iv, nlev, bkw, sw)
+    call check_close(maxval(abs(bkw - bk0)), 0.0_dp, 0.0_dp, 'window rule off (chain_tol = 0): weights change no bit')
+    ed3_chain_tol = tol; ed3_nwin = 0; ed3_ncap = 0; ed_nchain = 0; ed_nlev = 0
+    do k = 1, 2
+      call ed3_coefs(e3, zw(k), et, uu, qt)
+      do i = 1, ndu
+        ev = (0.0_dp, 0.0_dp); ev(i) = (1.0_dp, 0.0_dp)
+        call ed3_kmul(opu, w3u, et, uu, qt, ev, col); km(:, i) = col
+      end do
+      rhs(:, 1) = w3u%av; rhs(:, 2) = w3u%vv
+      call zgesv(ndu, 2, km, ndu, ipiv, rhs, ndu, info)
+      qd = [sum(w3u%av * rhs(:, 1)), 0.5_dp * (sum(w3u%vv * rhs(:, 1)) + sum(w3u%av * rhs(:, 2))), sum(w3u%vv * rhs(:, 2))]
+      call ed3_blocks(op, w3, e3, zw(k), iv, nlev, bkw, sw)
+      call shares(bkw, qd, ee, eq)
+      swb(:, k) = sw
+    end do
+    dmean = real(ed_nlev, dp) / real(ed_nchain, dp)
+    print '(a,es8.1,a,2es10.2,a,f6.1,a,i0,a,i0,a,i0)', '  window rule, tol ', tol, ': |energy share error|, |charge share error| ', &
+      ee, eq, ';  mean depth ', dmean, ' of ', nlev, ';  stopped ', ed3_nwin, ', at the cap ', ed3_ncap
+    call check(ee <= tol .and. eq <= tol, 'window rule: the node shares of energy and charge lie within chain_tol of the dense solve')
+    call check(ed3_nwin == 4 .and. dmean < real(nlev, dp), 'window rule: all four chains stop before the cap')
+    ! block chains: both energies in lock step
+    call ed3_blocks_blk(op, w3, bw, e3, zw, iv, nlev, bkx, swb)
+    do k = 1, 2
+      call ed3_coefs(e3, zw(k), et, uu, qt)
+      do i = 1, ndu
+        ev = (0.0_dp, 0.0_dp); ev(i) = (1.0_dp, 0.0_dp)
+        call ed3_kmul(opu, w3u, et, uu, qt, ev, col); km(:, i) = col
+      end do
+      rhs(:, 1) = w3u%av; rhs(:, 2) = w3u%vv
+      call zgesv(ndu, 2, km, ndu, ipiv, rhs, ndu, info)
+      qd = [sum(w3u%av * rhs(:, 1)), 0.5_dp * (sum(w3u%vv * rhs(:, 1)) + sum(w3u%av * rhs(:, 2))), sum(w3u%vv * rhs(:, 2))]
+      call shares(bkx(:, k), qd, eeb, eqb)
+    end do
+    print '(a,2es10.2,a,i0)', '  window rule, block chains: share errors ', eeb, eqb, ';  stopped in total ', ed3_nwin
+    call check(eeb <= tol .and. eqb <= tol .and. ed3_nwin == 8, 'window rule, block chains: shares within chain_tol, every member stops')
+    ed3_chain_tol = 0.0_dp
+  end block
   call report()
 
 contains
+
+  !> window rule test: largest |share - dense share| / pi of the energy and charge combinations (sw of block (W))
+  subroutine shares(bkc, qd, ee, eq)
+    complex(dp), intent(in) :: bkc(0:3), qd(3)
+    real(dp), intent(inout) :: ee, eq
+    complex(dp), parameter :: s1 = (0.3_dp, 0.1_dp)
+    real(dp), parameter :: dl = 0.08_dp, pg = 0.05_dp, pi = 3.14159265358979323846_dp
+    complex(dp) :: q0, q1, q2
+    q2 = bkc(2); q1 = bkc(1) + oc * q2; q0 = bkc(0) + 2.0_dp * oc * q1 - oc**2 * q2
+    ee = max(ee, abs(s1 * ((q1 - qd(2)) + dl * ((q0 - qd(1)) + pg * (q2 - qd(3))))) / pi)
+    eq = max(eq, abs(s1 * ((q0 - qd(1)) + pg * (q2 - qd(3)))) / pi)
+  end subroutine shares
 
   !> deterministic pseudo-random numbers in (-0.5, 0.5)
   subroutine lcg(v)
