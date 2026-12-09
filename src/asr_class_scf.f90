@@ -1544,7 +1544,7 @@ contains
       logical :: newstart(ncls)
       complex(dp) :: bk(0:3), sw(3)
       complex(dp), allocatable :: bkb(:, :), swb(:, :)
-      logical :: wrule
+      logical :: wrule, wnode
       integer :: cur(3, ncls), t, nz, j, o, gg, pp_, kp, ks, nbk, jb, j1, j2, iv, ntg, rk, nr
       nz = size(zs)
       nbk = 1; if (nbe > 0) nbk = (nz + nbe - 1) / nbe        ! blocks per (start orbital, component, spin)
@@ -1598,7 +1598,9 @@ contains
           if (newstart(kp)) then; call ed3_start(lop(kp), lw3(kp), e3(pp_, gg), iv); newstart(kp) = .false.; end if
           if (nbe == 0) then
             cd_tag = [gg, pp_, o]
-            if (wrule .and. j1 <= size(wq)) then
+            wnode = .false.
+            if (wrule) wnode = j1 <= size(wq)              ! nested: wq may be absent, and .and. need not short-circuit
+            if (wnode) then
               ! window rule weight (W w_j, E_nu - E_F, p^gamma); W = spin factor x component weight x orbital weight, as in
               ! the band energy and the charges
               sw = [fs * w(pp_) * worbk(o, kp) * wq(j1), cmplx(e3(pp_, gg)%enu(iv, pp_) - efv, 0.0_dp, dp), &

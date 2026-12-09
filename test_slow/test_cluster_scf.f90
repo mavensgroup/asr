@@ -6,6 +6,9 @@
 !> partial disorder, spin), fcc FeNiCr with first-shell SRO, B2-type CuZn on two sublattices through route ed3.
 !> Checked: the augmented-space node count of every sublattice (exact), E_F, the total energy, every component moment and net
 !> charge.  Run with REF=print as the first argument to print the numbers instead.
+!> Window stopping rule ([asr] chain_tol): the B2 CuZn ed3 SCF with chain_tol 1e-6 and a cap of 48 steps against the same SCF
+!> at a fixed 48 steps.  The run must go through every chain call of the SCF (contour, E_F search, thermal DOS, depth check),
+!> the chains must stop before the cap on average, and E_F, the energy and the charges must stay close to the fixed depth.
 program test_cluster_scf
   use asr_kinds, only: dp
   use asr_driver, only: run_input_t, read_run_input, class_species, run_input
@@ -67,8 +70,40 @@ program test_cluster_scf
                 [0.0_dp, 0.0_dp, 0.0_dp, 0.0_dp], &
                 [2.0783556868894948e-01_dp, -1.8163836123302701e-01_dp, -2.2353607061289793e-01_dp, 1.5084347073269555e-01_dp])
   if (.not. prt) call run_nias_pipeline()
+  if (.not. prt) call run_window()
   call report()
 contains
+
+  subroutine run_window()
+    character(len=*), parameter :: f = 'build/test_cluster_scf_win.toml'
+    character(len=*), parameter :: base = '[structure]'//nl//'lattice = "bcc"'//nl//'alat = 2.95'//nl//'centering = "P"'//nl// &
+      '[[sublattice]]'//nl//'name = "a"'//nl//'positions = [[0.0, 0.0, 0.0]]'//nl//'species = ["Cu", "Zn"]'//nl// &
+      'concentrations = [0.8, 0.2]'//nl// &
+      '[[sublattice]]'//nl//'name = "b"'//nl//'positions = [[0.5, 0.5, 0.5]]'//nl//'species = ["Zn", "Cu"]'//nl// &
+      'concentrations = [0.75, 0.25]'//nl//sp_cu//sp_zn//common//'spin = 1'//nl// &
+      '[asr]'//nl//'levels = 2'//nl//'recursion_steps = 48'//nl//'contour_points = 16'//nl//'fermi_kt = 0.004'//nl// &
+      'route = "ed3"'//nl
+    type(run_input_t) :: inp
+    type(class_scf_result_t) :: r0, r1
+    character(len=:), allocatable :: msg
+    integer :: u, p
+    real(dp) :: dq
+    open (newunit=u, file=f, status='replace'); write (u, '(a)') base; close (u)
+    call read_run_input(f, inp, msg); call class_species(inp); inp%ci%ndos = 0
+    call class_scf(inp%ci, r0)
+    open (newunit=u, file=f, status='replace'); write (u, '(a)') base//'chain_tol = 1.0e-6'//nl; close (u)
+    call read_run_input(f, inp, msg)
+    call check(len(msg) == 0, 'window rule: chain_tol accepted with route ed3')
+    if (len(msg) > 0) then; print '(2x,a)', msg; return; end if
+    call class_species(inp); inp%ci%ndos = 0
+    call class_scf(inp%ci, r1)
+    dq = maxval(abs([(r1%comp(p)%qnet - r0%comp(p)%qnet, p=1, r0%ncomp)]))
+    print '(a,f6.1,a,f6.1,a,3es10.2)', '  window rule (B2 CuZn ed3): mean depth ', r1%depth_mean, ' (fixed ', r0%depth_mean, &
+      ');  E_F, etot, max qnet against fixed 48 steps ', r1%ef - r0%ef, r1%etot - r0%etot, dq
+    call check(r1%depth_mean < r0%depth_mean, 'window rule: the SCF runs through and the chains stop before the cap on average')
+    call check(abs(r1%ef - r0%ef) < 1.0e-4_dp .and. abs(r1%etot - r0%etot) < 1.0e-4_dp .and. dq < 1.0e-4_dp, &
+               'window rule: E_F, energy and net charges within 1e-4 of the fixed depth')
+  end subroutine run_window
 
   subroutine run_nias_pipeline()
     character(len=*), parameter :: fn = 'build/test_nias_scf_tmp.toml'
