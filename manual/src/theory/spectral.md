@@ -6,8 +6,10 @@ title: Bloch spectral function
 
 The configuration-averaged Bloch spectral function \(A(\mathbf k,E)\) is the band structure of
 a disordered alloy. This page explains how the code obtains it from the recursion
-([[asr_spectral]], [[asr_edc]] `edc_green_proj`). The [spectral guide](../guides/spectral.html)
-explains the input and the output. The method works on route `edc`.
+([[asr_spectral]], [[asr_edc]] `edc_green_proj`, [[asr_ed3]] `ed3_green_proj`). The [spectral
+guide](../guides/spectral.html) explains the input and the output. The method works on both
+energy-dependent routes. The next sections derive it for `edc`. The section on route `ed3` gives
+the changes for the full generalised problem.
 
 ## Definition
 
@@ -70,6 +72,50 @@ per centre species, start orbital and energy gives every target site at once. Th
 use the operator reduced with D\(_{2h}\), the diagonal operations of the site group. There all
 nine real orbitals are one dimensional. So every start orbital is allowed and no rotation between
 orbitals is needed.
+
+## Route `ed3`
+
+Route `ed3` solves the generalised ASA problem \(K(E)=EO-H\) ([Energy-dependent
+ASR](energy_dependent.html)). Its sphere charge is \(q_0+p^\gamma q_2\). That charge is the
+diagonal of one matrix,
+
+\[
+G=(1+oh)\,K^{-1}\,(1+ho)+(p^\gamma)^{1/2}\,h\,K^{-1}\,h\,(p^\gamma)^{1/2} .
+\]
+
+The two terms are the amplitudes of \(\phi\) and \(\dot\phi\) in each sphere. The spectral function
+uses the off-site elements of this \(G\). It keeps the three properties of the definition.
+
+* **Positivity.** Write \(X\) for the two blocks \(1+oh\) and \((p^\gamma)^{1/2}h\) stacked. Then
+  \(G=XK^{-1}X^T\) with a real \(X\). \(O\) is positive definite. So \(-\mathrm{Im}\,K^{-1}\) is
+  positive semidefinite above the real axis, and so is \(-\mathrm{Im}\,G\).
+* **DOS sum rule.** The Brillouin-zone average of \(A_{LL}\) is the on-site element. That element
+  is the sphere density \(q_0+p^\gamma q_2\) of the SCF.
+* **Ordered limit.** The poles are the bands of \(Hz=EOz\). An eigenvector with \(z^TOz=1\)
+  carries the weight \(|(1+oh)z|^2+p^\gamma|hz|^2\) per site. These weights sum to one over the
+  sites, because \(O=(1+ho)(1+oh)+hp^\gamma h\).
+
+The chains run on the scaled matrix \(K'=TKT\). So \(K^{-1}=TK'^{-1}T\) and \(Th=h'T^{-1}\). With
+the start vectors \(|a\rangle\) and \(|v\rangle\) of the moments,
+
+\[
+G_{0L,RL'}=\langle a|K'^{-1}|A_R\rangle+(p^\gamma_c)^{1/2}\langle v|K'^{-1}|V_R\rangle ,
+\]
+
+\[
+A_R=[T_R]\,|RL'\rangle+h'\,[o_R/T_R]\,|RL'\rangle ,\qquad
+V_R=h'\,[(p^\gamma_R)^{1/2}/T_R]\,|RL'\rangle .
+\]
+
+Here \([f]\) is the dressing of a species factor \(f\) on the target site, as \(\tau_k\) above:
+\(\sum_s p_s(R)\,f_s\,\phi_k(s)\). On the frozen centre the factor of species \(c\) is used. One
+chain from \(|a\rangle\) and one from \(|v\rangle\) give \(K'^{-1}|a\rangle\) and \(K'^{-1}|v\rangle\) on
+every node. The projections need \(u_k\) and \(h'u_k\) on the target nodes. Each step of the chain
+forms \(h'u_k\) anyway. So route `ed3` costs two projected chains per start orbital, as its SCF
+does. The element on the origin equals \(q_0+p^\gamma q_2\) of the same chains. The off-site
+elements do not depend on the metric of the chains (`ed_metric`) once the chains converge. The test
+programs check both. For an ordered structure the code also returns the bands of \(Hz=EOz\) with
+their unfolding weights.
 
 ## Accuracy and checks
 

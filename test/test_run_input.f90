@@ -51,7 +51,7 @@ program test_run_input
              '[spectral] accepted with its defaults (rmax 2, file spectral.dat)')
   call put(bccfe//'[asr]'//nl//'route = "ed3"'//nl//'[spectral]'//nl//'kpath = [[0, 0, 0], [1, 0, 0]]'//nl)
   call read_run_input(f, inp, msg)
-  call check(index(msg, 'route = "edc"') > 0, '[spectral] with route = ed3 rejected')
+  call check(len(msg) == 0 .and. inp%ci%spectral%on .and. trim(inp%ci%route) == 'ed3', '[spectral] with route = ed3 accepted')
   call put(bccfe//'[spectral]'//nl//'kpath = [[0, 0, 0]]'//nl)
   call read_run_input(f, inp, msg)
   call check(index(msg, 'at least two points') > 0, '[spectral] kpath with one point rejected')

@@ -1,5 +1,7 @@
-!> Configuration-averaged Bloch spectral function A(k, E) of the energy-dependent ASR (route edc).  Derivation:
-!> manual/src/theory/spectral.md.
+!> Configuration-averaged Bloch spectral function A(k, E) of the energy-dependent ASR (routes edc and ed3).  Derivation:
+!> manual/src/theory/spectral.md.  The method below is written for edc.  Route ed3 uses the sphere-resolved Green function of
+!> the generalised problem and two chains per start orbital (asr_ed3::ed3_green_proj); the dressing then carries three species
+!> factors (spectral_dressing_f).  Origin classes, targets, symmetrisation, unfolding and window are the same.
 !>
 !> Method.  The off-site elements come from the chains that the SCF runs anyway.  With the centre frozen to species c the scaled
 !> operator gives G^(2) = T (E - H(E))^-1 T, and T = 1 on the centre.  So
@@ -37,7 +39,7 @@ module asr_spectral
   implicit none
   private
   public :: spectral_input_t, spectral_kpath, spectral_translations_ok, spectral_structure_ok, spectral_origin_classes, &
-            spectral_unfold, spectral_dressing, spectral_window
+            spectral_unfold, spectral_dressing, spectral_dressing_f, spectral_window
 
   type :: spectral_input_t
     logical :: on = .false.
@@ -226,4 +228,27 @@ contains
       end do
     end do
   end subroutine spectral_dressing
+
+  !> Dressing of a species factor f on a target site: tau(l, k + 1) = sum_s x_s f(l, s) phi_k(s), the local basis phi of
+  !> spectral_dressing.  f(l, s) is indexed by the global species of spc.  frozen: the target is the frozen centre, tau(:, 1) = fc.
+  !> Route ed3 needs f = T_s, o_s / T_s and (p^gamma_s)^1/2 / T_s (asr_ed3::ed3_green_proj); edc is f = T_s.
+  subroutine spectral_dressing_f(f, fc, spc, conc, frozen, tau)
+    real(dp), intent(in) :: f(:, :), fc(:), conc(:)
+    integer, intent(in) :: spc(:)
+    logical, intent(in) :: frozen
+    real(dp), intent(out) :: tau(:, :)
+    real(dp), allocatable :: phi(:, :)
+    integer, allocatable :: sup(:)
+    integer :: k, j, n
+    tau = 0.0_dp
+    if (frozen) then; tau(:, 1) = fc; return; end if
+    sup = pack([(j, j=1, size(conc))], conc > 0.0_dp)
+    n = size(sup)
+    call augn_basis(conc(sup), phi)
+    do k = 1, n
+      do j = 1, n
+        tau(:, k) = tau(:, k) + conc(sup(j)) * f(:, spc(sup(j))) * phi(k, j)
+      end do
+    end do
+  end subroutine spectral_dressing_f
 end module asr_spectral

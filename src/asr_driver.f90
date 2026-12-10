@@ -571,7 +571,6 @@ contains
       call check_keys(child, ['kpath  ', 'labels ', 'nk     ', 'emin   ', 'emax   ', 'npoints', 'eta    ', 'rmax   ', 'steps  ', &
                               'file   ', 'window '], '[spectral]', msg)
       if (len(msg) > 0) return
-      if (trim(inp%ci%route) /= 'edc') then; msg = '[spectral] needs route = "edc"'; return; end if
       nullify (arr); call get_value(child, 'kpath', arr, requested=.false.)
       if (.not. associated(arr)) then; msg = '[spectral] needs kpath = [[kx, ky, kz], ...] (Cartesian, units 2 pi / a)'; return; end if
       if (len(arr) < 2) then; msg = '[spectral] kpath needs at least two points'; return; end if
@@ -1109,7 +1108,12 @@ contains
       print '(a,a)', '  wrote ', sfile
       if (allocated(res%spec_bands)) then              ! ordered, one species per sublattice: the exact bands of H^(2)(k)
         open (newunit=us, file=sfile//'.bands', status='replace', action='write')
-        call spectral_header(us, 'eigenvalues of H^(2)(k), from the structure constant blocks and parameters of the recursion', .true.)
+        if (trim(inp%ci%route) == 'ed3') then
+          call spectral_header(us, 'eigenvalues of H z = E O z (generalised ASA problem), from the structure constant blocks and &
+                               &parameters of the recursion', .true.)
+        else
+          call spectral_header(us, 'eigenvalues of H^(2)(k), from the structure constant blocks and parameters of the recursion', .true.)
+        end if
         write (us, '(a,i0,a)') '# columns    : ', size(res%spec_bands, 1), ' eigenvalues per spin channel, ascending (Ry)'
         nl = 4 + size(res%spec_bands, 1) * size(res%spec_bands, 3)
         deallocate (lab, wid); allocate (lab(nl), wid(nl))
@@ -1545,6 +1549,7 @@ contains
       rep%spec%on = .true.
       rep%spec%file = inp%spec_file
       rep%spec%has_bands = allocated(res%spec_bands)
+      rep%spec%ed3 = trim(inp%ci%route) == 'ed3'
       rep%spec%nk = size(res%spec_dist); rep%spec%ne = size(res%spec_e)
       rep%spec%emin = res%spec_e(1); rep%spec%emax = res%spec_e(size(res%spec_e))
       rep%spec%eta = inp%ci%spectral%eta; rep%spec%rmax = inp%ci%spectral%rmax; rep%spec%window = inp%ci%spectral%window

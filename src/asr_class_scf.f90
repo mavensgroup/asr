@@ -50,7 +50,7 @@
 !> N_sigma.  At the fixed point this is the DFT+U functional, stationary in V_sigma,in.
 module asr_class_scf
   use asr_kinds, only: dp, pi
-  use asr_lapack, only: zheev, zgesv
+  use asr_lapack, only: zheev, zhegv, zgesv
   use asr_radial
   use asr_xc
   use asr_atom, only: cumint, poisson_hartree
@@ -80,7 +80,7 @@ module asr_class_scf
   use asr_epi
   use asr_mpi, only: par_rank, par_size, par_root, par_sum_z, par_sum_i8, par_sum_i
   use asr_spectral, only: spectral_input_t, spectral_kpath, spectral_structure_ok, spectral_origin_classes, spectral_unfold, &
-                          spectral_dressing, spectral_window
+                          spectral_dressing, spectral_dressing_f, spectral_window
   implicit none
   private
   public :: class_scf_input_t, class_scf_result_t, class_scf
@@ -2041,25 +2041,25 @@ contains
       end do
     end subroutine class_group_ops
 
-    !> Bloch spectral function A(k, E) at the final potential (asr_spectral, route edc).  Per translation-inversion origin class:
+    !> Bloch spectral function A(k, E) at the final potential (asr_spectral).  Per translation-inversion origin class:
     !> the operator reduced with D2h, the target sites within rmax and their nodes; per spin, origin-component pair, start orbital
-    !> and energy one projected chain (edc_green_proj).  The diagonal elements <G_{0L, RL}> are averaged over the centre species,
+    !> and energy one projected chain (edc_green_proj), or two on route ed3 (ed3_green_proj, three dressings per target).  The diagonal elements <G_{0L, RL}> are averaged over the centre species,
     !> symmetrised between partner origins, and summed over R with the Bloch phases and origin site weights.
     subroutine spectral_final()
       type(sub_graph_t), allocatable :: ogr(:)
       type(class_op_t), allocatable :: sop(:)
       type(class_alloy_t), allocatable :: ms(:, :)
       type(edn_t), allocatable :: es(:, :)
+      type(ed3_t), allocatable :: e3s(:, :)
       integer, allocatable :: bclass(:), orig_b(:), orig_sign(:), orig_sub(:), oc_orig(:), oc_comp(:)
       integer, allocatable :: clsb(:), clsr(:), gix(:), ntk(:), tsite(:, :), tmir(:, :), tbase(:, :), tsign(:, :), tcls(:, :)
       integer, allocatable :: tnode(:, :, :), tgop(:, :, :), tn_(:, :), tg_(:, :), shell(:, :), kop(:), t0(:)
-      real(dp), allocatable :: orig_w(:), tdisp(:, :, :), tw(:, :, :, :, :), ee(:), v(:), r2sh(:), wwin(:, :)
+      real(dp), allocatable :: orig_w(:), tdisp(:, :, :), tw(:, :, :, :, :, :), ee(:), v(:), r2sh(:), wwin(:, :), fs3(:, :, :)
       complex(dp), allocatable :: zs(:), gdg(:, :, :, :, :), gdg4(:, :, :, :, :)
       real(dp) :: rmax2, gmax, gmax0, a_, de, amax, rmin_s
       integer :: norig, noc, oc_, ne, nst, nt, ntmax, nsm, ks, cl_, t_, uo, u2, kp, pp_, gg, i, j, l_, ik, nkp, nsh, nopd, it_
       real(dp), allocatable :: dsp(:, :, :)
       logical, allocatable :: mn_(:)
-      if (ed3) error stop 'class_scf: the spectral function needs route = edc'
       if (.not. spectral_structure_ok(st)) error stop &
         'class_scf: spectral function: a sublattice holds symmetry-inequivalent sites; split them into separate sublattices'
       nst = inp%spectral%nsteps; if (nst <= 0) nst = nlev
@@ -2154,7 +2154,7 @@ contains
         res%spec_maxhop, ' graph hops; the interior of the node set ends at ', res%spec_hoplim, ' (lower rmax or raise levels)'
       ! ---- species parameters per (component, spin) and dressing weights per (origin, component) task
       noc = sum([(inp%nsc(orig_sub(uo)), uo=1, norig)])
-      allocate (oc_orig(noc), oc_comp(noc), ms(ncomp, nsp), es(ncomp, nsp), tw(9, nsm, ntmax, noc, nsp))
+      allocate (oc_orig(noc), oc_comp(noc), ms(ncomp, nsp), es(ncomp, nsp), e3s(ncomp, nsp), tw(9, nsm, ntmax, noc, nsp, 3))
       tw = 0.0_dp; oc_ = 0
       do uo = 1, norig
         do pp_ = 1, ncomp
@@ -2165,19 +2165,36 @@ contains
       end do
       do gg = 1, nsp
         do pp_ = 1, ncomp
-          call edc_setup(mdl, pps(:, gg), alpha, pp_, es(pp_, gg), alsp=alc); ms(pp_, gg) = mdl
+          if (ed3) then
+            call ed3_setup(mdl, pps(:, gg), alpha, pp_, e3s(pp_, gg), alsp=alc)
+          else
+            call edc_setup(mdl, pps(:, gg), alpha, pp_, es(pp_, gg), alsp=alc)
+          end if
+          ms(pp_, gg) = mdl
         end do
         do oc_ = 1, noc
           uo = oc_orig(oc_); pp_ = oc_comp(oc_); kp = orig_sub(uo)
+          if (ed3) call ed3_factors(e3s(pp_, gg), fs3)
           do t_ = 1, ntk(uo)
             cl_ = tcls(t_, uo)
-            if (cl_ <= ncls) then
+            ks = cl_; if (cl_ > ncls) ks = cl_ - ncls
+            if (ed3) then
+              do i = 1, 3
+                if (cl_ <= ncls) then
+                  call spectral_dressing_f(fs3(:, :, i), fs3(:, e3s(pp_, gg)%central, i), mdl%spc(1:inp%nsc(cl_), cl_), &
+                                           inp%conc(1:inp%nsc(cl_), cl_), tsite(t_, uo) == 1, tw(:, :, t_, oc_, gg, i))
+                else
+                  call spectral_dressing_f(fs3(:, :, i), fs3(:, e3s(pp_, gg)%central, i), mdl%spc(1:inp%nsc(ks), cl_), &
+                                           inp%sro_cond(pk(pp_), 1:inp%nsc(ks), kp, ks), tsite(t_, uo) == 1, &
+                                           tw(:, :, t_, oc_, gg, i))
+                end if
+              end do
+            else if (cl_ <= ncls) then
               call spectral_dressing(es(pp_, gg)%dc, es(pp_, gg)%del, mdl%spc(1:inp%nsc(cl_), cl_), &
-                                     inp%conc(1:inp%nsc(cl_), cl_), tsite(t_, uo) == 1, tw(:, :, t_, oc_, gg))
+                                     inp%conc(1:inp%nsc(cl_), cl_), tsite(t_, uo) == 1, tw(:, :, t_, oc_, gg, 1))
             else
-              ks = cl_ - ncls
               call spectral_dressing(es(pp_, gg)%dc, es(pp_, gg)%del, mdl%spc(1:inp%nsc(ks), cl_), &
-                                     inp%sro_cond(pk(pp_), 1:inp%nsc(ks), kp, ks), tsite(t_, uo) == 1, tw(:, :, t_, oc_, gg))
+                                     inp%sro_cond(pk(pp_), 1:inp%nsc(ks), kp, ks), tsite(t_, uo) == 1, tw(:, :, t_, oc_, gg, 1))
             end if
           end do
         end do
@@ -2191,7 +2208,7 @@ contains
       allocate (gdg(9, ntmax, ne, nsp, norig), gdg4(9, ntmax, ne, nsp, norig)); gdg = (0.0_dp, 0.0_dp); gdg4 = (0.0_dp, 0.0_dp)
       chain_vec_par = .false.                                 ! one thread per chain (asr_chain::chain_vec_par)
       !$omp parallel
-      call spectral_worker(sop, ms, es, zs, nst, oc_orig, oc_comp, tnode, tgop, tw, gdg, gdg4)
+      call spectral_worker(sop, ms, es, e3s, zs, nst, oc_orig, oc_comp, tnode, tgop, tw, gdg, gdg4)
       !$omp end parallel
       chain_vec_par = .true.
       if (par_size() > 1) then
@@ -2271,7 +2288,13 @@ contains
           end do
         end do
       end do
-      if (all(inp%nsc == 1)) call ordered_bands(ms, es)
+      if (all(inp%nsc == 1)) then
+        if (ed3) then
+          call ordered_bands3(e3s)
+        else
+          call ordered_bands(ms, es)
+        end if
+      end if
       amax = maxval(sum(res%spec_a, dim=3))
       res%spec_nneg = count(sum(res%spec_a, dim=3) < -1.0e-9_dp * amax)
       res%spec_amin = minval(sum(res%spec_a, dim=3)) / max(amax, tiny(1.0_dp))
@@ -2299,6 +2322,116 @@ contains
         call augcls_free(sop(uo)%op)                     ! shared node tables of the spectral operators (asr_augcls)
       end do
     end subroutine spectral_final
+
+    !> Species factors of the ed3 dressing (asr_ed3::ed3_green_proj): f(l, s, 1) = T_s = (dt_s / D_s)^1/2,
+    !> f(l, s, 2) = o_s / T_s, f(l, s, 3) = (p^gamma_s)^1/2 / T_s, with dt_s the scale of ed3_metric.
+    subroutine ed3_factors(e, f)
+      type(ed3_t), intent(in) :: e
+      real(dp), allocatable, intent(out) :: f(:, :, :)
+      integer :: l_, s_
+      allocate (f(9, e%ns, 3))
+      do s_ = 1, e%ns
+        do l_ = 1, 9
+          f(l_, s_, 1) = sqrt(ed3_scale(e, l_, s_) / e%del(l_, s_))
+          f(l_, s_, 2) = e%o(l_, s_) / f(l_, s_, 1)
+          f(l_, s_, 3) = sqrt(max(e%p(l_, s_) - e%o(l_, s_)**2, 0.0_dp)) / f(l_, s_, 1)
+        end do
+      end do
+    end subroutine ed3_factors
+
+    !> Bands of the generalised ASA problem H z = E O z (route ed3) on any ordered structure, with O = 1 + oh + ho + hph and
+    !> H = E_nu + h + E_nu o h + h o E_nu + h (o + p E_nu) h, h = c + d S(k) d (alpha representation; asr_ed3 header).  The
+    !> eigenvectors have z^H O z = 1.  Unfolding weights from the sphere amplitudes of spectral_final:
+    !>   W_m(k) = (1 / nb_p) sum_L ( |sum_r [(1 + o h) z_m]_{rL}|^2 + |sum_r [(p^gamma)^1/2 h z_m]_{rL}|^2 ).
+    !> With one site per primitive cell sum_m W_m = 9 (the trace of the projector X O^-1 X^H, O = X^H X); with several sites
+    !> the sum also holds the cross terms between sites.  Centering reduction as in ordered_bands.
+    subroutine ordered_bands3(e3s)
+      type(ed3_t), intent(in) :: e3s(:, :)
+      complex(dp), allocatable :: sk(:, :), hk(:, :), ok(:, :), hh(:, :), cw(:), y1(:), y2(:)
+      real(dp), allocatable :: rw(:), ev(:), cv(:), dv(:), ov(:), pa(:), pg(:), ev0(:)
+      integer :: tclass(st%nb), rep_b(st%nb)
+      complex(dp) :: c1, c2
+      real(dp) :: dsl(3), eye(3, 3), w_
+      integer :: nb_, ndim, lwk_, r1_, r2_, b1_, b2_, g_, t1_, p_, i0_, j0_, ks_, ns_, info_, m_, n_, l_, gg, ik, nkp
+      eye = 0.0_dp; do l_ = 1, 3; eye(l_, l_) = 1.0_dp; end do
+      tclass = 0; nb_ = 0
+      do b1_ = 1, st%nb
+        if (tclass(b1_) /= 0) cycle
+        nb_ = nb_ + 1; rep_b(nb_) = b1_; tclass(b1_) = nb_
+        do b2_ = b1_ + 1, st%nb
+          if (st%label(b2_) /= st%label(b1_) .or. tclass(b2_) /= 0) cycle
+          do g_ = 1, size(sops)
+            if (sops(g_)%perm(b1_) == b2_ .and. maxval(abs(sops(g_)%rot - eye)) < 1.0e-7_dp) then
+              tclass(b2_) = nb_; exit
+            end if
+          end do
+        end do
+      end do
+      ndim = 9 * nb_; lwk_ = max(36, 4 * ndim)
+      nkp = size(res%spec_dist)
+      ns_ = sgr(1)%cg%nslot
+      allocate (sk(ndim, ndim), hk(ndim, ndim), ok(ndim, ndim), hh(ndim, ndim), cw(lwk_), rw(3 * ndim), ev(ndim))
+      allocate (cv(ndim), dv(ndim), ov(ndim), pa(ndim), pg(ndim), ev0(ndim), y1(ndim), y2(ndim))
+      allocate (res%spec_bands(ndim, nkp, nsp), res%spec_bwgt(ndim, nkp, nsp))
+      do gg = 1, nsp
+        do r1_ = 1, nb_
+          b1_ = rep_b(r1_); p_ = st%label(b1_); i0_ = 9 * (r1_ - 1)
+          associate (e => e3s(p_, gg))
+            do l_ = 1, 9
+              dv(i0_ + l_) = sqrt(e%del(l_, p_))
+              cv(i0_ + l_) = e%g(l_, p_) * e%del(l_, p_) / ed3_scale(e, l_, p_)      ! C - E_nu (ed3_setup: g = dt / D (C - E_nu))
+              ov(i0_ + l_) = e%o(l_, p_); pa(i0_ + l_) = e%p(l_, p_); ev0(i0_ + l_) = e%enu(l_, p_)
+              pg(i0_ + l_) = max(e%p(l_, p_) - e%o(l_, p_)**2, 0.0_dp)
+            end do
+          end associate
+        end do
+        do ik = 1, nkp
+          sk = (0.0_dp, 0.0_dp)
+          do r1_ = 1, nb_
+            b1_ = rep_b(r1_); t1_ = styp(b1_); i0_ = 9 * (r1_ - 1)
+            sk(i0_ + 1:i0_ + 9, i0_ + 1:i0_ + 9) = mdl%block0(:, :, t1_)
+            do ks_ = 1, ns_
+              b2_ = sgr(1)%cg%btgt(ks_, b1_)
+              if (b2_ == 0) cycle
+              r2_ = tclass(b2_); j0_ = 9 * (r2_ - 1)
+              dsl = sgr(1)%cg%bvec(:, ks_)
+              sk(i0_ + 1:i0_ + 9, j0_ + 1:j0_ + 9) = sk(i0_ + 1:i0_ + 9, j0_ + 1:j0_ + 9) + &
+                mdl%block(:, :, ks_, t1_) * exp(cmplx(0.0_dp, 2.0_dp * pi * dot_product(res%spec_k(:, ik), dsl), dp))
+            end do
+          end do
+          sk = 0.5_dp * (sk + conjg(transpose(sk)))
+          do n_ = 1, ndim                                    ! h = c + d S d
+            do m_ = 1, ndim; hh(m_, n_) = dv(m_) * sk(m_, n_) * dv(n_); end do
+            hh(n_, n_) = hh(n_, n_) + cv(n_)
+          end do
+          do n_ = 1, ndim
+            do m_ = 1, ndim
+              ok(m_, n_) = ov(m_) * hh(m_, n_) + hh(m_, n_) * ov(n_) + sum(hh(m_, :) * pa * hh(:, n_))
+              hk(m_, n_) = hh(m_, n_) + ev0(m_) * ov(m_) * hh(m_, n_) + hh(m_, n_) * ov(n_) * ev0(n_) + &
+                           sum(hh(m_, :) * (ov + pa * ev0) * hh(:, n_))
+            end do
+            ok(n_, n_) = ok(n_, n_) + 1.0_dp
+            hk(n_, n_) = hk(n_, n_) + ev0(n_)
+          end do
+          ok = 0.5_dp * (ok + conjg(transpose(ok))); hk = 0.5_dp * (hk + conjg(transpose(hk)))
+          call zhegv(1, 'V', 'U', ndim, hk, ndim, ok, ndim, ev, cw, lwk_, rw, info_)
+          if (info_ /= 0) error stop 'class_scf: zhegv failed (spectral bands of the generalised problem)'
+          res%spec_bands(:, ik, gg) = ev
+          do m_ = 1, ndim
+            y2 = matmul(hh, hk(:, m_))                       ! h z
+            y1 = hk(:, m_) + ov * y2                         ! (1 + o h) z
+            y2 = sqrt(pg) * y2                               ! (p^gamma)^1/2 h z
+            w_ = 0.0_dp
+            do l_ = 1, 9
+              c1 = (0.0_dp, 0.0_dp); c2 = (0.0_dp, 0.0_dp)
+              do r1_ = 1, nb_; c1 = c1 + y1(9 * (r1_ - 1) + l_); c2 = c2 + y2(9 * (r1_ - 1) + l_); end do
+              w_ = w_ + abs(c1)**2 + abs(c2)**2
+            end do
+            res%spec_bwgt(m_, ik, gg) = w_ / real(nb_, dp)
+          end do
+        end do
+      end do
+    end subroutine ordered_bands3
 
     !> Eigenvalues and unfolding weights of H^(2)(k) = E_nu + h - h o h on any ordered structure (one species per sublattice).
     !> Basis sites related by pure centering translations of sops are reduced to nb_p primitive representatives, giving 9 * nb_p
@@ -2383,21 +2516,23 @@ contains
 
     !> one thread's share of the spectral chains (inside the parallel region of spectral_final): tasks (energy, start orbital,
     !> origin-component pair, spin), a private copy of the origin-class operator per thread
-    subroutine spectral_worker(sop, ms, es, zs, nst, oc_orig, oc_comp, tnode, tgop, tw, gdg, gdg4)
+    subroutine spectral_worker(sop, ms, es, e3s, zs, nst, oc_orig, oc_comp, tnode, tgop, tw, gdg, gdg4)
       type(class_op_t), intent(in) :: sop(:)
       type(class_alloy_t), intent(in) :: ms(:, :)
       type(edn_t), intent(in) :: es(:, :)
+      type(ed3_t), intent(in) :: e3s(:, :)
       complex(dp), intent(in) :: zs(:)
       integer, intent(in) :: nst, oc_orig(:), oc_comp(:), tnode(:, :, :), tgop(:, :, :)
-      real(dp), intent(in) :: tw(:, :, :, :, :)
+      real(dp), intent(in) :: tw(:, :, :, :, :, :)
       complex(dp), intent(inout) :: gdg(:, :, :, :, :), gdg4(:, :, :, :, :)
       type(augcls_op), allocatable :: lop(:)
       type(edn_work_t), allocatable :: lwk(:)
+      type(ed3_work_t), allocatable :: lw3(:)
       complex(dp), allocatable :: gp(:, :), gp4(:, :)
       complex(dp) :: gc
       integer :: cur(3, size(sop)), tk, j_, o_, oc_, u_, p_, k_, q_, s_, rk, nr, ne, noc, norig
       rk = par_rank(); nr = par_size(); ne = size(zs); noc = size(oc_orig); norig = size(sop)
-      allocate (lop(norig), lwk(norig), gp(9, size(tnode, 2)), gp4(9, size(tnode, 2))); cur = -1
+      allocate (lop(norig), lwk(norig), lw3(norig), gp(9, size(tnode, 2)), gp4(9, size(tnode, 2))); cur = -1
       !$omp do schedule(dynamic)
       do tk = 1, ne * 9 * noc * nsp
         if (mod(tk - 1 + (tk - 1) / ne, nr) /= rk) cycle
@@ -2407,7 +2542,11 @@ contains
         if (cur(1, u_) < 0) then
           lop(u_) = sop(u_)%op
           nullify (lop(u_)%wk); allocate (lop(u_)%wk(size(sop(u_)%op%wk, 1), size(sop(u_)%op%wk, 2)))
-          call edn_work_init(lwk(u_), lop(u_)%dim())
+          if (ed3) then
+            call ed3_work_init(lw3(u_), lop(u_)%dim())
+          else
+            call edn_work_init(lwk(u_), lop(u_)%dim())
+          end if
           cur(:, u_) = 0
         end if
         if (cur(1, u_) /= p_ .or. cur(2, u_) /= s_) then
@@ -2420,8 +2559,13 @@ contains
           cur(1, u_) = p_; cur(2, u_) = s_; cur(3, u_) = -1
         end if
         if (cur(3, u_) /= o_) then; call augcls_set_start(lop(u_), o_, sop(u_)%d); cur(3, u_) = o_; end if
-        call edc_green_proj(lop(u_), lwk(u_), es(p_, s_), zs(j_), o_, nst, tnode(:, :, u_), tgop(:, :, u_), &
-                            tw(:, :, :, oc_, s_), gc, gp, gp4)
+        if (ed3) then
+          call ed3_green_proj(lop(u_), lw3(u_), e3s(p_, s_), zs(j_), o_, nst, tnode(:, :, u_), tgop(:, :, u_), &
+                              tw(:, :, :, oc_, s_, 1), tw(:, :, :, oc_, s_, 2), tw(:, :, :, oc_, s_, 3), gp, gp4)
+        else
+          call edc_green_proj(lop(u_), lwk(u_), es(p_, s_), zs(j_), o_, nst, tnode(:, :, u_), tgop(:, :, u_), &
+                              tw(:, :, :, oc_, s_, 1), gc, gp, gp4)
+        end if
         !$omp critical (spectral_acc)
         gdg(o_, :, j_, s_, u_) = gdg(o_, :, j_, s_, u_) + xp(p_) * gp(o_, :)
         gdg4(o_, :, j_, s_, u_) = gdg4(o_, :, j_, s_, u_) + xp(p_) * gp4(o_, :)

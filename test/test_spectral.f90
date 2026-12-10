@@ -7,6 +7,9 @@
 !>      the operator reduced by D4h, by D2h and by the identity alone (the same Krylov process in three bases), for every start
 !>      orbital that the group allows; the projection on the origin equals g_11; the cubic rotation (x, y, z) -> (y, z, x) maps
 !>      G_{px,px}(d) onto G_{pz,pz}(P d) (orbital order s | y z x | xy yz 3z2-r2 xz x2-y2).
+!>  (C) route ed3 on the same binary (asr_ed3::ed3_green_proj), metrics central and gamma: D2h-reduced projections = unreduced
+!>      projections; the element on the origin is the sphere density q0 + p^gamma q2 of ed3_blocks (same chains); the dressing
+!>      of a species factor (spectral_dressing_f) reduces to spectral_dressing for f = T_s.
 program test_spectral
   use asr_kinds, only: dp, pi
   use asr_spectral
@@ -14,6 +17,7 @@ program test_spectral
   use asr_augspace, only: graph_t
   use asr_augcls
   use asr_edc
+  use asr_ed3
   use asr_lmto_alloy, only: orb_alloy_t
   use asr_chain, only: ed_depth_tol, ed_tail, ed_project
   use asr_lmto_alloy, only: build_lmto_alloy
@@ -28,6 +32,7 @@ program test_spectral
   real(dp) :: kp(3, 3), tau(9, 3), dc(9), del(9, 2), err, k(3), ek, gmax, wmin_b, wmin_s
   complex(dp) :: z, gsum
   integer :: i, n, ix, iy, iz, jx, jy, jz, nt
+  complex(dp), allocatable :: glc(:, :, :, :), glg(:, :, :, :)
 
   print '(a)', 'test_spectral'
   ! ---- (A) k path
@@ -131,6 +136,13 @@ program test_spectral
 
   ! ---- (B) readout on a random bcc binary
   call readout_test()
+  call readout_test_ed3('central', glc)
+  call readout_test_ed3('gamma', glg)
+  print '(a,4es10.2)', '  ed3 metric independence, max |G_0R(central) - G_0R(gamma)| at 8, 32, 96, 192 steps: ', &
+    (maxval(abs(glc(:, :, :, i) - glg(:, :, :, i))), i=1, 4)
+  call check(maxval(abs(glc(:, :, :, 4) - glg(:, :, :, 4))) < 1.0e-6_dp * maxval(abs(glc(:, :, :, 4))) .and. &
+             maxval(abs(glc(:, :, :, 4) - glg(:, :, :, 4))) < 1.0e-2_dp * maxval(abs(glc(:, :, :, 1) - glg(:, :, :, 1))), &
+             'ed3: the physical G_0R does not depend on the metric (the two converge to one value along the chains)')
   call report()
 
 contains
@@ -296,4 +308,118 @@ contains
       deallocate (rr, ww)
     end do
   end subroutine window_series
+
+  subroutine readout_test_ed3(metric, glong)
+    character(len=*), intent(in) :: metric
+    complex(dp), allocatable, intent(out) :: glong(:, :, :, :)    !! G_0R (9, targets, start orbital, chain length 8 32 96 192)
+    type(potpar_t) :: pp(2)
+    real(dp) :: alpha(0:2), d1(9, 9, 1)
+    type(graph_t) :: g
+    type(orb_alloy_t) :: m0
+    type(class_alloy_t) :: mdl
+    type(augcls_op) :: op2, op1
+    type(ed3_t) :: e3
+    type(edn_t) :: en
+    type(ed3_work_t) :: w2, w1
+    integer, allocatable :: coord(:, :), cls(:), perm(:, :), mats(:, :, :), perm1(:, :), kop(:), tsite(:)
+    integer, allocatable :: tn2(:, :), tg2(:, :), tn1(:, :), tg1(:, :)
+    real(dp), allocatable :: d2(:, :, :), tw(:, :, :, :), f(:, :, :), tw0(:, :, :)
+    logical, allocatable :: fl(:)
+    complex(dp), allocatable :: gp2(:, :), gp1(:, :), gq(:, :)
+    complex(dp) :: zz, bk(0:3), q0, q2
+    real(dp) :: e21, e0, gmx, o, pg
+    integer, parameter :: nlong(4) = [8, 32, 96, 192]
+    integer :: l, ii, jj, l0, t, t0, nop2, h(3), ntl, s_, i_
+    do l = 0, 2
+      pp(1)%enu(l) = 0.1_dp * l; pp(1)%c(l) = 0.3_dp - 0.15_dp * l; pp(1)%sqrdel(l) = 0.30_dp - 0.07_dp * l
+      pp(1)%p(l) = 0.9_dp - 0.1_dp * l; pp(1)%gamma(l) = 0.25_dp - 0.1_dp * l
+      pp(2)%enu(l) = 0.05_dp * l; pp(2)%c(l) = 0.45_dp - 0.1_dp * l; pp(2)%sqrdel(l) = 0.24_dp - 0.06_dp * l
+      pp(2)%p(l) = 0.8_dp - 0.1_dp * l; pp(2)%gamma(l) = 0.2_dp - 0.08_dp * l
+    end do
+    pp(1)%alpha_rep = pp(1)%gamma; pp(2)%alpha_rep = pp(2)%gamma
+    alpha = [0.3485_dp, 0.05303_dp, 0.010714_dp]
+    call build_lmto_alloy('bcc', lsup, 1.2_dp, 0.7_dp, pp(1), pp(2), 0.5_dp, g, coord, m0, alpha_in=alpha)
+    mdl%nl = 9; mdl%nsp = 2; mdl%ncls = 1
+    allocate (mdl%nsc(1), mdl%spc(2, 1), mdl%conc(2, 1))
+    mdl%nsc = 2; mdl%spc(:, 1) = [1, 2]; mdl%conc(:, 1) = [0.6_dp, 0.4_dp]
+    call augcls_set_blocks(mdl, m0%block, m0%block0)
+    ed3_metric = metric
+    call ed3_setup(mdl, pp, alpha, 1, e3)
+    allocate (cls(g%n), fl(g%n)); cls = 1; fl = .true.; fl(1) = .false.
+    call class_ops(coord, 2 * lsup, cls, perm, mats)
+    allocate (kop(size(perm, 2))); nop2 = 0
+    do jj = 1, size(perm, 2)
+      if (count(mats(:, :, jj) /= 0) == 3 .and. all([(mats(ii, ii, jj) /= 0, ii=1, 3)])) then; nop2 = nop2 + 1; kop(nop2) = jj; end if
+    end do
+    call orbital_rep(mats(:, :, kop(1:nop2)), d2)
+    allocate (perm1(g%n, 1)); perm1(:, 1) = [(ii, ii=1, g%n)]
+    d1 = 0.0_dp; do l = 1, 9; d1(l, l, 1) = 1.0_dp; end do
+    ntl = 0; allocate (tsite(g%n))
+    do ii = 1, g%n
+      h = modulo(coord(:, ii) + lsup, 2 * lsup) - lsup
+      if (sum(h**2) <= 4) then; ntl = ntl + 1; tsite(ntl) = ii; end if
+    end do
+    tsite = tsite(1:ntl)
+    call build_augcls_operator(g, mdl, cls, perm(:, kop(1:nop2)), d2, 1, 2, op2, maxrank=1, flippable=fl, tsite=tsite, &
+                               tnode=tn2, tgop=tg2)
+    call build_augcls_operator(g, mdl, cls, perm1, d1, 1, 2, op1, maxrank=1, flippable=fl, tsite=tsite, tnode=tn1, tgop=tg1)
+    t0 = 0; do t = 1, ntl; if (tsite(t) == 1) t0 = t; end do
+    ! species factors T, o / T, (p^gamma)^1/2 / T and their dressing
+    allocate (f(9, 2, 3), tw(9, 2, ntl, 3), tw0(9, 2, ntl))
+    do s_ = 1, 2
+      do l = 1, 9
+        f(l, s_, 1) = sqrt(ed3_scale(e3, l, s_) / e3%del(l, s_))
+        f(l, s_, 2) = e3%o(l, s_) / f(l, s_, 1)
+        f(l, s_, 3) = sqrt(max(e3%p(l, s_) - e3%o(l, s_)**2, 0.0_dp)) / f(l, s_, 1)
+      end do
+    end do
+    do t = 1, ntl
+      do i_ = 1, 3
+        call spectral_dressing_f(f(:, :, i_), f(:, 1, i_), [1, 2], [0.6_dp, 0.4_dp], tsite(t) == 1, tw(:, :, t, i_))
+      end do
+    end do
+    if (metric == 'central') then             ! f = T_s = (D_c / D_s)^1/2: the edc dressing
+      call edc_setup(mdl, pp, alpha, 1, en)
+      e0 = 0.0_dp
+      do t = 1, ntl
+        call spectral_dressing(en%dc, en%del, [1, 2], [0.6_dp, 0.4_dp], tsite(t) == 1, tw0(:, :, t))
+        e0 = max(e0, maxval(abs(tw0(:, :, t) - tw(:, :, t, 1))))
+      end do
+      call check_close(e0, 0.0_dp, 1.0e-14_dp, 'ed3 dressing: spectral_dressing_f with f = T_s = spectral_dressing')
+      call ed3_setup(mdl, pp, alpha, 1, e3)
+    end if
+    call augcls_set_params(op2, mdl); call augcls_freeze_site(op2, 1, 1)
+    call augcls_set_params(op1, mdl); call augcls_freeze_site(op1, 1, 1)
+    call ed3_work_init(w2, op2%dim()); call ed3_work_init(w1, op1%dim())
+    ed_depth_tol = 0.0_dp; ed_tail = 'none'; ed_project = .true.
+    allocate (gp2(9, ntl), gp1(9, ntl), gq(9, ntl))
+    zz = cmplx(0.35_dp, 0.08_dp, dp)
+    e21 = 0.0_dp; e0 = 0.0_dp; gmx = 0.0_dp
+    do l0 = 1, 9
+      call augcls_set_start(op2, l0, d2); call augcls_set_start(op1, l0, d1)
+      call ed3_green_proj(op2, w2, e3, zz, l0, 8, tn2, tg2, tw(:, :, :, 1), tw(:, :, :, 2), tw(:, :, :, 3), gp2, gq)
+      call ed3_green_proj(op1, w1, e3, zz, l0, 8, tn1, tg1, tw(:, :, :, 1), tw(:, :, :, 2), tw(:, :, :, 3), gp1, gq)
+      e21 = max(e21, maxval(abs(gp2 - gp1)))
+      do t = 1, ntl; if (t /= t0) gmx = max(gmx, maxval(abs(gp1(:, t)))); end do
+      call ed3_start(op2, w2, e3, l0)
+      call ed3_blocks(op2, w2, e3, zz, l0, 8, bk)
+      o = e3%o(l0, 1); pg = e3%p(l0, 1) - o**2
+      q0 = bk(0) + 2.0_dp * o * bk(1) + o**2 * bk(2); q2 = bk(2)
+      e0 = max(e0, abs(gp2(l0, t0) - (q0 + pg * q2)) / abs(q0 + pg * q2))
+    end do
+    allocate (glong(9, ntl, 9, 4))
+    do l0 = 1, 9
+      call augcls_set_start(op2, l0, d2)
+      do i_ = 1, 4
+        call ed3_green_proj(op2, w2, e3, zz, l0, nlong(i_), tn2, tg2, tw(:, :, :, 1), tw(:, :, :, 2), tw(:, :, :, 3), &
+                            glong(:, :, l0, i_), gq)
+      end do
+    end do
+    print '(a,a,a,es10.2,a,es10.2,a,es10.2)', '  ed3 (', metric, '), 8 steps: max |G_0R|, R /= 0: ', gmx, &
+      ';  D2h - identity ', e21, ';  origin - (q0 + p^gamma q2), relative ', e0
+    call check(gmx > 1.0e-3_dp, 'ed3 ('//metric//'): off-site elements are not trivially zero')
+    call check_close(e21 / gmx, 0.0_dp, 1.0e-10_dp, 'ed3 ('//metric//'): D2h-reduced projections = unreduced (all 9 orbitals)')
+    call check_close(e0, 0.0_dp, 1.0e-12_dp, 'ed3 ('//metric//'): element on the origin = q0 + p^gamma q2 of ed3_blocks')
+    ed3_metric = 'central'
+  end subroutine readout_test_ed3
 end program test_spectral

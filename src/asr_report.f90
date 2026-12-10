@@ -103,6 +103,7 @@ module asr_report
     logical :: on = .false.
     character(len=256) :: file = ''
     logical :: has_bands = .false.         !! exact H^(2)(k) bands written beside (ordered, one species)
+    logical :: ed3 = .false.               !! route ed3: the bands are those of H z = E O z
     integer :: nk = 0, ne = 0              !! k points on the path, energies per k
     real(dp) :: emin = 0.0_dp, emax = 0.0_dp, eta = 0.0_dp, rmax = 0.0_dp
     character(len=8) :: window = ''        !! Fourier window: 'ball' or 'sharp'
@@ -1259,7 +1260,11 @@ contains
       call wline(u, line)
       if (r%spec%has_bands) then
         fn = trim(r%spec%file) // '.bands'
-        write (line, '(1x,a28,2x,a)') fn, 'exact bands of the same H^(2)(k)'
+        if (r%spec%ed3) then
+          write (line, '(1x,a28,2x,a)') fn, 'exact bands of the same H z = E O z'
+        else
+          write (line, '(1x,a28,2x,a)') fn, 'exact bands of the same H^(2)(k)'
+        end if
         call wline(u, line)
       end if
     end if

@@ -6,7 +6,7 @@ title: Bloch spectral functions
 
 The configuration-averaged Bloch spectral function \(A(\mathbf k, E)\) is the disordered analogue of a band structure: at each \(\mathbf k\) along a high-symmetry path it shows broadened quasiparticle peaks whose widths reflect disorder scattering ([[asr_spectral]]).
 
-In `asr`, `[spectral]` runs **after** the SCF converges and is available on `method = "asr"` with `route = "edc"`. Every sublattice must be a single lattice of translations (random alloys, B2, L2\(_1\); not L1\(_2\)).
+In `asr`, `[spectral]` runs **after** the SCF converges and is available on `method = "asr"` with `route = "edc"` or `route = "ed3"`. Every sublattice must be a single lattice of translations (random alloys, B2, L2\(_1\); not L1\(_2\)).
 
 ---
 

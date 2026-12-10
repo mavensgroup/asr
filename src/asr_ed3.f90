@@ -13,7 +13,7 @@
 !> q0 + p^gamma q2 needs no cross term.  The manual section on ed3 compares this with chains from |u>, S'|u>.
 module asr_ed3
   use asr_kinds, only: dp
-  use asr_augcls, only: class_alloy_t, augcls_op, augcls_hp_c, augcls_rand_c, augcls_project_c, augcls_leak_c
+  use asr_augcls, only: class_alloy_t, augcls_op, augcls_hp_c, augcls_rand_c, augcls_project_c, augcls_leak_c, augcls_amp_c
   use asr_lmto_ham, only: potpar_t, to_alpha, o_alpha
   use asr_chain, only: ed_depth_tol, ed_nchain, ed_nlev, cf_species, ed_project, chain_vec_par, ed_tail
   use asr_augblk, only: blk_work_t, blk_kmul3, blk_project
@@ -23,7 +23,7 @@ module asr_ed3
   public :: ed3_t, ed3_work_t, ed3_work_init, ed3_setup, ed3_start, ed3_blocks, ed3_kmul, ed3_coefs, ed3_blocks_blk
   public :: ex_nsolve, ex_nmv, ex_nfail, ex_resmax, ex_leakmax, ex_asymmax, ex_tol, ex_reset
   public :: ed3_metric, ed3_scale, ed3_dump_begin, ed3_dump_end, cd_tag, cd_unit
-  public :: ed3_chain_tol, ed3_nwin, ed3_ncap, galerkin_gf
+  public :: ed3_chain_tol, ed3_nwin, ed3_ncap, galerkin_gf, ed3_green_proj
 
   !> Chain dump (diagnostic; asr_class_scf opens it with ASR_CHAIN_DUMP).  While cd_unit /= 0, every ed3_blocks call at a node
   !> with Im z < cd_imz runs both chains to cd_steps (the value returned still uses nlev steps) and writes, per chain, a header
@@ -410,6 +410,102 @@ contains
       call cf_species(a, b, c, m, z, g, f)
     end if
   end subroutine chain
+
+  !> Off-site elements of the physical Green function for the Bloch spectral function (asr_spectral, route ed3; derivation in
+  !> manual/src/theory/spectral.md).  The sphere-resolved Green function of the generalised problem is
+  !>   G = (1 + o h) K^-1 (1 + h o) + (p^gamma)^1/2 h K^-1 h (p^gamma)^1/2,
+  !> whose on-site diagonal is the sphere density q0 + p^gamma q2 of ed3_blocks.  With K^-1 = T K'^-1 T and T h = h' T^-1:
+  !>   G_{0L, R L'} = <a| K'^-1 |A_R> + (p^gamma_c)^1/2 <v| K'^-1 |V_R>,
+  !>   A_R = [T_R] |R L'> + h' [o_R / T_R] |R L'>,   V_R = h' [(p^gamma_R)^1/2 / T_R] |R L'>,
+  !> with |a>, |v> of ed3_start and [f] the dressing of a species factor f on the target site in augmented space (twa, twb, twg:
+  !> asr_spectral::spectral_dressing_f).  K'^-1 |a> and K'^-1 |v> come from the two chains of ed3_blocks: one complex-symmetric
+  !> Lanczos chain from each start, x = |start| sum_k pv_k u_k (cf_species).  The projections need u_k and h' u_k on the target
+  !> nodes; ed3_kmul forms h' u_k anyway (wk%t1).  iv: the start orbital (node 1).  gp(L', t): the element per target t;
+  !> gp4: the same with the chains cut four steps earlier.  No stopping rule: every chain runs nlev steps.
+  subroutine ed3_green_proj(op, wk, ed, z, iv, nlev, tnode, tgop, twa, twb, twg, gp, gp4)
+    type(augcls_op), intent(in) :: op
+    type(ed3_work_t), intent(inout) :: wk
+    type(ed3_t), intent(in) :: ed
+    complex(dp), intent(in) :: z
+    integer, intent(in) :: iv, nlev, tnode(:, :), tgop(:, :)
+    real(dp), intent(in) :: twa(:, :, :), twb(:, :, :), twg(:, :, :)   !! (9, local states, targets)
+    complex(dp), intent(out) :: gp(:, :), gp4(:, :)
+    complex(dp) :: et(9, ed%ns), uu(9, ed%ns), qt(9, ed%ns)
+    complex(dp), allocatable :: gv(:, :), gv4(:, :)
+    real(dp) :: pg
+    integer :: c
+    c = ed%central
+    call ed3_coefs(ed, z, et, uu, qt)
+    call ed3_start(op, wk, ed, iv)
+    pg = sqrt(max(ed%p(iv, c) - ed%o(iv, c)**2, 0.0_dp))      ! (p^gamma_c)^1/2 of the start orbital
+    allocate (gv(size(gp, 1), size(gp, 2)), gv4(size(gp, 1), size(gp, 2)))
+    wk%u = wk%av / wk%na
+    call proj_chain(wk%na, .true., gp, gp4)
+    wk%u = wk%vv / wk%nv
+    call proj_chain(wk%nv, .false., gv, gv4)
+    gp = gp + pg * gv; gp4 = gp4 + pg * gv4
+  contains
+    !> one chain from wk%u (norm nrm of the unnormalised start); with_u: project u_k with twa and h' u_k with twb (chain from
+    !> |a>), else h' u_k with twg (chain from |v>)
+    subroutine proj_chain(nrm, with_u, g, g4)
+      real(dp), intent(in) :: nrm
+      logical, intent(in) :: with_u
+      complex(dp), intent(out) :: g(:, :), g4(:, :)
+      complex(dp), allocatable :: cpr(:, :, :)
+      complex(dp) :: a(nlev), b(nlev), cz(nlev), pv(nlev), gg, ff, amp(9)
+      integer :: k, l, t, ks, m, m4, nt
+      logical :: closed
+      nt = size(tnode, 2)
+      allocate (cpr(nlev, 9, nt)); cpr = (0.0_dp, 0.0_dp)
+      a = 0.0_dp; b = 0.0_dp; cz = 0.0_dp; m = 0; closed = .false.
+      wk%up = (0.0_dp, 0.0_dp)
+      do k = 1, nlev
+        call ed3_kmul(op, wk, et, uu, qt, wk%u, wk%w)       ! wk%t1 = h' u_k
+        do t = 1, nt
+          do ks = 1, size(tnode, 1)
+            if (tnode(ks, t) == 0) cycle
+            if (with_u) then
+              amp = augcls_amp_c(op, wk%u, tnode(ks, t), tgop(ks, t))
+              cpr(k, :, t) = cpr(k, :, t) + twa(:, ks, t) * amp
+              amp = augcls_amp_c(op, wk%t1, tnode(ks, t), tgop(ks, t))
+              cpr(k, :, t) = cpr(k, :, t) + twb(:, ks, t) * amp
+            else
+              amp = augcls_amp_c(op, wk%t1, tnode(ks, t), tgop(ks, t))
+              cpr(k, :, t) = cpr(k, :, t) + twg(:, ks, t) * amp
+            end if
+          end do
+        end do
+        wk%w = z * wk%u - wk%w
+        a(k) = sum(wk%u * wk%w)
+        m = k
+        if (k == nlev) exit
+        wk%w = wk%w - a(k) * wk%u
+        if (k > 1) wk%w = wk%w - b(k - 1) * wk%up
+        if (ed_project) call augcls_project_c(op, wk%w)
+        b(k) = sqrt(sum(wk%w * wk%w))
+        if (abs(b(k)) < 1.0e-12_dp) then; closed = .true.; exit; end if
+        wk%up = wk%u
+        wk%u = wk%w / b(k)
+      end do
+      !$omp atomic
+      ed_nchain = ed_nchain + 1
+      !$omp atomic
+      ed_nlev = ed_nlev + m
+      if (closed) then
+        call cf_species(a, b, cz, m, z, gg, ff, tail_in='none', pv=pv)
+      else
+        call cf_species(a, b, cz, m, z, gg, ff, pv=pv)
+      end if
+      do t = 1, nt
+        do l = 1, 9; g(l, t) = nrm * sum(cpr(1:m, l, t) * pv(1:m)); end do
+      end do
+      m4 = max(1, m - 4)
+      call cf_species(a, b, cz, m4, z, gg, ff, pv=pv)
+      do t = 1, nt
+        do l = 1, 9; g4(l, t) = nrm * sum(cpr(1:m4, l, t) * pv(1:m4)); end do
+      end do
+    end subroutine proj_chain
+  end subroutine ed3_green_proj
 
   !> Galerkin values of a chain at depth m, without a tail: y = (z - T_m)^-1 e_1 with T_m the tridiagonal a(1:m), b(1:m-1);
   !> g = y_1, f = sum_k c_k y_k (Thomas algorithm, O(m))
