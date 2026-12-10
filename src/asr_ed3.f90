@@ -59,9 +59,10 @@ module asr_ed3
   character(len=16) :: ed3_metric = 'central'
 
   !> Window stopping rule (key [asr] chain_tol; 0: off, every chain runs nlev steps as before).  ed3_blocks gets the weight of
-  !> its node in the energy and in the charges, sw = (W w_j, E_nu - E_F, p^gamma) with W = component weight x spin factor x
-  !> orbital weight and w_j the contour weight.  Each chain then follows its own share of the node's contributions,
-  !>   energy  -Im{W w_j [q1 + (E_nu - E_F)(q0 + p^gamma q2)]} / pi,   charge  -Im{W w_j (q0 + p^gamma q2)} / pi,
+  !> its node in the energy and in the charges, sw = (W w_j, E_nu - E_F, p^gamma, e) with W = component weight x spin factor x
+  !> orbital weight, w_j the contour weight and e = 1 (energy and charge) or 0 (charge only: a node that enters a sum of
+  !> sphere charges alone, as the thermal DOS).  Each chain then follows its own share of the node's contributions,
+  !>   energy  -Im{e W w_j [q1 + (E_nu - E_F)(q0 + p^gamma q2)]} / pi,   charge  -Im{W w_j (q0 + p^gamma q2)} / pi,
   !> from its Galerkin value (no tail) at every win_step steps, and stops at the first depth m >= win_m0 where both shares
   !> stayed within chain_tol / 2 over the last win_len steps.  The change over the window is exact algebra: with Galerkin
   !> solutions x_m, r_m = a - K' x_m, q_{m+d} - q_m = r_m^T (x_{m+d} - x_m), the error q - q_m along the next d Krylov
@@ -488,7 +489,7 @@ contains
     complex(dp), intent(in) :: z
     integer, intent(in) :: iv, nlev
     complex(dp), intent(out) :: bk(0:3)
-    complex(dp), intent(in), optional :: sw(3)       !! window rule: (W w_j, E_nu - E_F, p^gamma) of the node (see ed3_chain_tol)
+    complex(dp), intent(in), optional :: sw(4)       !! window rule: (W w_j, E_nu - E_F, p^gamma, e) of the node (see ed3_chain_tol)
     complex(dp) :: et(9, ed%ns), uu(9, ed%ns), qt(9, ed%ns), gt, fm, q0, q1a, q1b, q2, cwa(3), cwv(3)
     real(dp) :: oc, lmin, lmax
     integer :: m
@@ -513,8 +514,8 @@ contains
       call chain(op, wk, et, uu, qt, z, nlev, wk%na, gt, fm, m, dump=hd)
     else if (present(sw) .and. ed3_chain_tol > 0.0_dp) then
       ! the a chain carries q0 and half of q1, the v chain q2 and the other half
-      cwa = [sw(1) * sw(2) * wk%na**2, 0.5_dp * sw(1) * wk%na, sw(1) * wk%na**2]
-      cwv = [sw(1) * sw(2) * sw(3) * wk%nv**2, 0.5_dp * sw(1) * wk%nv, sw(1) * sw(3) * wk%nv**2]
+      cwa = [sw(4) * sw(1) * sw(2) * wk%na**2, 0.5_dp * sw(4) * sw(1) * wk%na, sw(1) * wk%na**2]
+      cwv = [sw(4) * sw(1) * sw(2) * sw(3) * wk%nv**2, 0.5_dp * sw(4) * sw(1) * wk%nv, sw(1) * sw(3) * wk%nv**2]
       wk%u = wk%av / wk%na; wk%tv = wk%vv
       call chain(op, wk, et, uu, qt, z, nlev, wk%nv, gt, fm, m, cw=cwa)
       q0 = wk%na**2 * gt; q1a = wk%na * fm
@@ -648,7 +649,7 @@ contains
     complex(dp), intent(in) :: zs(:)
     integer, intent(in) :: iv, nlev
     complex(dp), intent(out) :: bk(0:, :)
-    complex(dp), intent(in), optional :: sw(:, :)    !! window rule: sw(1:3, j) of energy zs(j) as in ed3_blocks
+    complex(dp), intent(in), optional :: sw(:, :)    !! window rule: sw(1:4, j) of energy zs(j) as in ed3_blocks
     real(dp) :: cf(9, ed%ns, 6), oc
     complex(dp), allocatable :: cwa(:, :), cwv(:, :)
     complex(dp) :: gt(size(zs)), fm(size(zs)), q0(size(zs)), q1a(size(zs)), q1b(size(zs)), q2(size(zs))
@@ -666,9 +667,10 @@ contains
     end do
     if (present(sw) .and. ed3_chain_tol > 0.0_dp) then
       allocate (cwa(3, nb), cwv(3, nb))
-      cwa(1, :) = sw(1, 1:nb) * sw(2, 1:nb) * ws%na**2; cwa(2, :) = 0.5_dp * sw(1, 1:nb) * ws%na
+      cwa(1, :) = sw(4, 1:nb) * sw(1, 1:nb) * sw(2, 1:nb) * ws%na**2; cwa(2, :) = 0.5_dp * sw(4, 1:nb) * sw(1, 1:nb) * ws%na
       cwa(3, :) = sw(1, 1:nb) * ws%na**2
-      cwv(1, :) = sw(1, 1:nb) * sw(2, 1:nb) * sw(3, 1:nb) * ws%nv**2; cwv(2, :) = 0.5_dp * sw(1, 1:nb) * ws%nv
+      cwv(1, :) = sw(4, 1:nb) * sw(1, 1:nb) * sw(2, 1:nb) * sw(3, 1:nb) * ws%nv**2
+      cwv(2, :) = 0.5_dp * sw(4, 1:nb) * sw(1, 1:nb) * ws%nv
       cwv(3, :) = sw(1, 1:nb) * sw(3, 1:nb) * ws%nv**2
       call chain_blk(op, bw, cf, zs, nlev, ws%av / ws%na, ws%vv, ws%nv, gt, fm, cwa)
       q0 = ws%na**2 * gt; q1a = ws%na * fm
