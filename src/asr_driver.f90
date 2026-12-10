@@ -1145,7 +1145,8 @@ contains
       integer :: ic
       write (us, '(a)') '# ASR ' // what
       write (us, '(a)') '# run        : ' // trim(rep%title) // '   (' // trim(rep%infile) // ', git ' // trim(rep%git_rev) // ')'
-      write (us, '(a,i0,a,f8.5,a,i0,a,f6.3,a)') '# route      : recursion edc, levels ', inp%ci%nlevels, ';  eta ', inp%ci%spectral%eta, &
+      write (us, '(a,i0,a,f8.5,a,i0,a,f6.3,a)') '# route      : recursion ' // trim(inp%ci%route) // ', levels ', inp%ci%nlevels, &
+        ';  eta ', inp%ci%spectral%eta, &
         ' Ry;  chain steps ', res%spec_nsteps, ';  rmax ', inp%ci%spectral%rmax, ' alat;  window ' // trim(inp%ci%spectral%window)
       write (us, '(a,f12.8,a)') '# E_F        : ', res%ef, ' Ry'
       if (bands) then

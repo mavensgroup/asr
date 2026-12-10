@@ -2001,7 +2001,7 @@ contains
     integer, allocatable :: ord(:)
 
     call rep_section(u, 'Bloch spectral function')
-    call kv(u, 'method', 'A(k, E) unfolded on the graph lattice, route edc')
+    call kv(u, 'method', 'A(k, E) unfolded on the graph lattice, route ' // trim(merge('ed3', 'edc', r%spec%ed3)))
     path = ''
     if (allocated(r%spec%clabel)) then
       do i = 1, size(r%spec%clabel)
