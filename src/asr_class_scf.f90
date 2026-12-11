@@ -819,6 +819,7 @@ contains
           end do
         end do
         if (res%uform) wmix(offu + 1:offu + ncomp) = res%screen%a**2     ! u measured as the potential a u (Ry)
+        call mix_metric_experiment()
         ! +U shift: weighed as a constant potential of its size on the sphere mesh.  With weight 1 against the n mesh points of
         ! each potential the fit of the Anderson step ignored its residual but applied the step of the potentials to it, and
         ! the shift ran away from its output (bcc Fe, k space: the moment flipped)
@@ -835,6 +836,7 @@ contains
       ! is linear to 2e-5 e for 5e-4 Ry shifts) and restarts every few iterations stalled the SCF at dV ~ 1e-4; Fe66Ni14Cr20 at
       ! levels 4 restarted at dV ~ 1.5e-3 (threshold 1e-3) 15 times in 35 iterations and never converged
       r2n = sqrt(sum(wmix * (xout - xin)**2))
+      call scf_dump(it)
       call anderson_step(mixer, xin, xout, inp%beta, xnext, wmix, safeguard=dv > 1.0e-2_dp, beta_restart=br)
       do p = 1, ncomp
         n = cr(p)%mesh%n
@@ -1950,6 +1952,74 @@ contains
         wb = wb - fs * w(pp_) * worbk(o, pcl(pp_)) * aimag(wq(j) * gz(j, o, pp_, gg)) / pi
       end do; end do; end do; end do
     end subroutine weight_below
+
+    !> Diagnostic (environment ASR_SCF_DUMP = file): per iteration the mixing vectors x_in and x_out of every component and
+    !> spin, on the radial mesh (r, x_in, x_out - x_in, the Anderson weight), then E_nu in and out.  x is V + 2Z/r (Ry).
+    subroutine scf_dump(itn)
+      integer, intent(in) :: itn
+      character(len=256), save :: fn = ''
+      integer, save :: ud = -1
+      integer :: ln_, st_, pq, sq, iq, kq, nq
+      if (ud == -1) then
+        call get_environment_variable('ASR_SCF_DUMP', fn, ln_, st_)
+        ud = 0
+        if (st_ == 0 .and. ln_ > 0) open (newunit=ud, file=trim(fn), status='replace', action='write')
+      end if
+      if (ud == 0) return
+      do pq = 1, ncomp
+        nq = cr(pq)%mesh%n
+        do sq = 1, nsp
+          iq = offx(pq) + (sq - 1) * (nq + 3)
+          write (ud, '(a,3i5,a,i6,3(a,3es16.8))') '# it comp spin', itn, pq, sq, '  n', nq, '  enu_in', xin(iq + nq + 1:iq + nq + 3), &
+            '  enu_out', xout(iq + nq + 1:iq + nq + 3), '  enu_w', wmix(iq + nq + 1:iq + nq + 3)
+          do kq = 1, nq
+            write (ud, '(4es16.8)') cr(pq)%mesh%r(kq), xin(iq + kq), xout(iq + kq) - xin(iq + kq), wmix(iq + kq)
+          end do
+        end do
+      end do
+      flush (ud)
+    end subroutine scf_dump
+
+    !> Experiment only (environment ASR_MIX_METRIC): the Anderson metric on the potentials.  'flat': weight 1 at every mesh
+    !> point; 'vol': the volume weight r^2 dr / (r_s^3 / 3) times the number of points.  ASR_MIX_ENU_W = w: weight of each
+    !> E_nu entry (default 1).  Unset: the default metric (r/(1+r))^2, unchanged.
+    subroutine mix_metric_experiment()
+      character(len=32) :: mv
+      integer :: ln_, st_, pq, sq, iq, nq, kq
+      real(dp) :: ew_, vs
+      call get_environment_variable('ASR_MIX_METRIC', mv, ln_, st_)
+      if (st_ == 0 .and. ln_ > 0) then
+        do pq = 1, ncomp
+          nq = cr(pq)%mesh%n
+          do sq = 1, nsp
+            iq = offx(pq) + (sq - 1) * (nq + 3)
+            select case (trim(mv))
+            case ('flat')
+              wmix(iq + 1:iq + nq) = 1.0_dp
+            case ('vol')
+              vs = cr(pq)%mesh%r(nq)**3 / 3.0_dp
+              do kq = 2, nq
+                wmix(iq + kq) = real(nq, dp) * cr(pq)%mesh%r(kq)**2 * (cr(pq)%mesh%r(kq) - cr(pq)%mesh%r(kq - 1)) / vs
+              end do
+              wmix(iq + 1) = 0.0_dp
+            end select
+          end do
+        end do
+        if (vb) print '(2a)', '  EXPERIMENT: Anderson metric on the potentials = ', trim(mv)
+      end if
+      call get_environment_variable('ASR_MIX_ENU_W', mv, ln_, st_)
+      if (st_ == 0 .and. ln_ > 0) then
+        read (mv, *) ew_
+        do pq = 1, ncomp
+          nq = cr(pq)%mesh%n
+          do sq = 1, nsp
+            iq = offx(pq) + (sq - 1) * (nq + 3)
+            wmix(iq + nq + 1:iq + nq + 3) = ew_
+          end do
+        end do
+        if (vb) print '(a,es10.3)', '  EXPERIMENT: Anderson weight of each E_nu entry = ', ew_
+      end if
+    end subroutine mix_metric_experiment
 
     !> dt = D_T(efv) = int (-df/dE) n(E) dE per site, all spins (states/Ry), at the current parameters: the DOS of the channel
     !> charges (gz) on the contour of asr_contour::contour_nodes_fermi_dos.  The chains run at full depth: the central difference

@@ -417,6 +417,7 @@ contains
           do s = 1, nsp; ii = ii + 1; wmix(ii) = sum((cr(ic)%mesh%r(1:n) / (1.0_dp + cr(ic)%mesh%r(1:n)))**2); end do
         end do
       end if
+      call scf_dump_k()
       call anderson_step(mixer, xin, xout, inp%beta, xnext, wmix)
       ii = offh                                    ! +U shift: the step limit of the potentials
       do ic = 1, ncl
@@ -492,6 +493,33 @@ contains
     res%moment_cell = 0.0_dp
     do ia = 1, cell%nat; res%moment_cell = res%moment_cell + cr(cell%isp(ia))%moment; end do
     res%timer%wall_total = wall_seconds() - tw0; res%timer%cpu_total = cpu_seconds() - tc0
+  contains
+
+    !> Diagnostic (environment ASR_SCF_DUMP = file), as asr_class_scf::scf_dump: per iteration and class and spin the radial
+    !> mesh with r, x_in, x_out - x_in and the Anderson weight (x = V + 2Z/r, Ry), then E_nu in and out.
+    subroutine scf_dump_k()
+      character(len=256), save :: fn = ''
+      integer, save :: ud = -1
+      integer :: ln_, st_, iq, kq, nq, sq, i0, ie
+      if (ud == -1) then
+        call get_environment_variable('ASR_SCF_DUMP', fn, ln_, st_)
+        ud = 0
+        if (st_ == 0 .and. ln_ > 0) open (newunit=ud, file=trim(fn), status='replace', action='write')
+      end if
+      if (ud == 0) return
+      do iq = 1, ncl
+        nq = cr(iq)%mesh%n
+        do sq = 1, nsp
+          i0 = offx(iq) + (sq - 1) * nq; ie = offx(iq) + nq * nsp + 3 * (sq - 1)
+          write (ud, '(a,3i5,a,i6,3(a,3es16.8))') '# it comp spin', it, iq, sq, '  n', nq, '  enu_in', xin(ie + 1:ie + 3), &
+            '  enu_out', xout(ie + 1:ie + 3), '  enu_w', wmix(ie + 1:ie + 3)
+          do kq = 1, nq
+            write (ud, '(4es16.8)') cr(iq)%mesh%r(kq), xin(i0 + kq), xout(i0 + kq) - xin(i0 + kq), wmix(i0 + kq)
+          end do
+        end do
+      end do
+      flush (ud)
+    end subroutine scf_dump_k
   end subroutine asa_scf
 
   !> Free-atom (all electrons) potential interpolated onto the class sphere mesh; spin-split with zeta0;
