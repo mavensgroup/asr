@@ -46,6 +46,20 @@ program test_run_input
   call put(bccfe//'[scf]'//nl//'zeta0 = 1.5'//nl)
   call read_run_input(f, inp, msg)
   call check(index(msg, 'zeta0') > 0, '[scf] zeta0 outside [-1, 1] rejected')
+  call put(bccfe//'[scf]'//nl//'mix_metric = "valence"'//nl//'step_limit = "norm"'//nl//'converge_enu = true'//nl)
+  call read_run_input(f, inp, msg)
+  call check(len(msg) == 0 .and. inp%ci%mix_metric == 'valence' .and. inp%ci%step_limit == 'norm' .and. inp%ci%converge_enu, &
+             '[scf] mix_metric, step_limit, converge_enu read')
+  call put(bccfe//'[scf]'//nl//'mix_metric = "flat"'//nl)
+  call read_run_input(f, inp, msg)
+  call check(index(msg, 'mix_metric') > 0, '[scf] unknown mix_metric rejected')
+  call put(bccfe//'[scf]'//nl//'step_limit = "rms"'//nl)
+  call read_run_input(f, inp, msg)
+  call check(index(msg, 'step_limit') > 0, '[scf] unknown step_limit rejected')
+  call put('[structure]'//nl//'lattice = "bcc"'//nl//'alat = 2.8665'//nl//'centering = "I"'//nl//fe//'spin_sign = 0'//nl// &
+           '[[sublattice]]'//nl//'name = "a"'//nl//'positions = [[0.0, 0.0, 0.0]]'//nl//'species = ["Fe"]'//nl)
+  call read_run_input(f, inp, msg)
+  call check(len(msg) == 0 .and. inp%species(1)%spin_sign == 0.0_dp, 'species spin_sign = 0 read as an unpolarised start')
   ! [spectral]
   call put(bccfe//'[spectral]'//nl//'kpath = [[0, 0, 0], [1, 0, 0]]'//nl//'labels = ["G", "H"]'//nl//'npoints = 11'//nl)
   call read_run_input(f, inp, msg)

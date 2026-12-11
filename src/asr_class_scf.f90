@@ -103,6 +103,13 @@ module asr_class_scf
     integer :: nlevels = 4, nrec = 0, maxrank = 1, flip_radius = 99, ncont = 32
     real(dp) :: beta = 0.3_dp, tol = 1.0e-5_dp, sim_beta = 1.0_dp, zeta0 = 0.1_dp
     real(dp) :: beta_restart = 0.0_dp                  !! linear step after an Anderson restart (0: beta)
+    !> Anderson metric: 'radial' = (r/(1+r))^2 per mesh point, 1 per E_nu (default); 'valence' = the valence charge of each entry
+    !> (n_val dr per mesh point, the channel charge per E_nu and +U shift, N_val a^2 per SRO drive), from the first iteration
+    character(len=8) :: mix_metric = 'radial'
+    !> step limit of the potentials, 0.15 Ry: 'point' = per mesh point (default); 'norm' = one scale of the whole step, so that
+    !> the RMS step of every sphere and spin in the metric (and every +U shift and a u step) is at most 0.15 Ry
+    character(len=8) :: step_limit = 'point'
+    logical :: converge_enu = .false.                  !! the SCF stops on max(dV, max |E_nu,out - E_nu,in|) instead of dV
     integer :: maxit = 60, mix_history = 6, nspin = 1
     logical :: relativistic = .true.
     real(dp) :: ed_eta = 0.01_dp, fermi_kt = 0.001_dp, depth_tol = 1.0e-5_dp
@@ -275,7 +282,9 @@ contains
     real(dp), allocatable :: xin(:), xout(:), xnext(:), wmix(:), nval(:, :), ncore(:, :), ntot(:), vh(:), vxc(:, :), rho(:, :), exc(:)
     real(dp), allocatable :: tmp(:), cum(:), yc(:, :, :), vtmp(:, :), etmp(:, :), esum(:)
     real(dp) :: alpha(0:2), c, avw, rmin, fs, nelec, ef, nn, dvc, dv, e, elo, ehi, flo, fhi, vm, qcell, rlo, rhi, etot, ep, br
-    real(dp) :: ef_in, r2n, denu, rdv, efshift, rsph
+    real(dp) :: ef_in, r2n, denu, rdv, efshift, rsph, astep, smax
+    real(dp), allocatable :: wval(:)                    ! valence metric of the potentials (mix_metric = 'valence')
+    integer :: nptclamp
     integer :: npass, efmode, pdv, sgdv, kdv, cside
     real(dp) :: etgt
     logical :: lmv
@@ -698,6 +707,13 @@ contains
           end do
         end do
         cr(p)%nrad = nval + ncore
+        if (trim(inp%mix_metric) == 'valence' .and. .not. allocated(wmix)) then   ! the valence metric, from the first iteration
+          if (.not. allocated(wval)) allocate (wval(nx))
+          do sg = 1, nsp
+            i = offx(p) + (sg - 1) * (n + 3)
+            wval(i + 1:i + n) = w(p) * max(nval(1:n, sg), 0.0_dp) * cr(p)%mesh%drdt(1:n)
+          end do
+        end if
         do sg = 1, nsp
           tmp(1) = 0.0_dp
           tmp(2:n) = cr(p)%nrad(2:n, sg) * (cr(p)%v(2:n, sg) + 2.0_dp * inp%spec(psp(p))%z / cr(p)%mesh%r(2:n))
@@ -819,7 +835,6 @@ contains
           end do
         end do
         if (res%uform) wmix(offu + 1:offu + ncomp) = res%screen%a**2     ! u measured as the potential a u (Ry)
-        call mix_metric_experiment()
         ! +U shift: weighed as a constant potential of its size on the sphere mesh.  With weight 1 against the n mesh points of
         ! each potential the fit of the Anderson step ignored its residual but applied the step of the potentials to it, and
         ! the shift ran away from its output (bcc Fe, k space: the moment flipped)
@@ -829,6 +844,7 @@ contains
           n = cr(p)%mesh%n
           do sg = 1, nsp; i = i + 1; wmix(i) = sum((cr(p)%mesh%r(1:n) / (1.0_dp + cr(p)%mesh%r(1:n)))**2); end do
         end do
+        if (trim(inp%mix_metric) == 'valence') call valence_metric()
       end if
       ! the drive is part of the fixed point: its residual a |u_out - u_in| (Ry) enters dV
       if (res%uform) dv = max(dv, res%screen%a * maxval(abs(uout - ucur)))
@@ -838,13 +854,16 @@ contains
       r2n = sqrt(sum(wmix * (xout - xin)**2))
       call scf_dump(it)
       call anderson_step(mixer, xin, xout, inp%beta, xnext, wmix, safeguard=dv > 1.0e-2_dp, beta_restart=br)
+      call limit_step()
       do p = 1, ncomp
         n = cr(p)%mesh%n
         do sg = 1, nsp
           i = offx(p) + (sg - 1) * (n + 3)
-          do k = 1, n
-            xnext(i + k) = xin(i + k) + max(-0.15_dp, min(0.15_dp, xnext(i + k) - xin(i + k)))
-          end do
+          if (trim(inp%step_limit) /= 'norm') then
+            do k = 1, n
+              xnext(i + k) = xin(i + k) + max(-0.15_dp, min(0.15_dp, xnext(i + k) - xin(i + k)))
+            end do
+          end if
           cr(p)%v(2:n, sg) = xnext(i + 2:i + n) - 2.0_dp * inp%spec(psp(p))%z / cr(p)%mesh%r(2:n)
           cr(p)%v(1, sg) = cr(p)%v(2, sg)
           do l = 0, 2
@@ -911,6 +930,11 @@ contains
           print '(a,i0,a,i0,a)', '      edc: -Im G not positive at ', npsd, ' of ', nnode, ' node values'
         end if
         print '(a,i0,a,i0)', '      Anderson history ', mixer%nh, '  restarts so far ', mixer%nrestart
+        if (trim(inp%step_limit) == 'norm') then
+          print '(a,f8.5)', '      step limit (norm): scale of the Anderson step ', astep
+        else
+          print '(a,i0,a)', '      step limit (point): ', nptclamp, ' mesh points held at 0.15 Ry'
+        end if
         print '(a,i0,a,a,a,es9.2,a,es10.3,a,i0,a,i0,a,f8.4,a,es10.3)', '      E_F passes ', npass, ' final ', &
           trim(merge('bracket', 'dos    ', efmode == 1)), ' shift ', efshift, '  |r|_2=', r2n, '  max dV: comp ', pdv, ' spin ', sgdv, &
           ' r=', cr(max(pdv, 1))%mesh%r(max(kdv, 1)), '  max dE_nu=', denu
@@ -921,8 +945,8 @@ contains
       res%hist_wall(it) = wall_seconds() - tw_it
       ! dV below the tolerance with E_nu held at the top margin is not a fixed point (the result would depend on the margin);
       ! E_nu held at the floor is one, since its target is held there too
-      if ((dv < inp%tol .and. it > 3) .or. it == inp%maxit) then
-        if (dv < inp%tol .and. it > 3) res%converged = (res%nclamp == 0)
+      if ((dvstop() < inp%tol .and. it > 3) .or. it == inp%maxit) then
+        if (dvstop() < inp%tol .and. it > 3) res%converged = (res%nclamp == 0)
         if (.not. want_probe) exit
         ! energy depth check: keep the state after this iteration, go back to its input potential for the probe passes
         cr_post = cr; enu_post = enu; mom_post = mom; qch_post = qch; dosef_post = dosef; ef_post = ef
@@ -1983,43 +2007,67 @@ contains
     !> Experiment only (environment ASR_MIX_METRIC): the Anderson metric on the potentials.  'flat': weight 1 at every mesh
     !> point; 'vol': the volume weight r^2 dr / (r_s^3 / 3) times the number of points.  ASR_MIX_ENU_W = w: weight of each
     !> E_nu entry (default 1).  Unset: the default metric (r/(1+r))^2, unchanged.
-    subroutine mix_metric_experiment()
-      character(len=32) :: mv
-      integer :: ln_, st_, pq, sq, iq, nq, kq
-      real(dp) :: ew_, vs
-      call get_environment_variable('ASR_MIX_METRIC', mv, ln_, st_)
-      if (st_ == 0 .and. ln_ > 0) then
+    !> The stopping measure: dV, and with converge_enu also the E_nu residual (a fixed point has E_nu,out = E_nu,in too)
+    real(dp) function dvstop()
+      dvstop = dv
+      if (inp%converge_enu) dvstop = max(dv, denu)
+    end function dvstop
+
+    !> mix_metric = 'valence': each entry weighed by the valence charge it acts on, so that every term of the metric is in
+    !> electrons Ry^2.  Potential points: w_p n_val(r) dr (wval, first iteration); E_nu: w_p times the channel charge; +U shift:
+    !> w_p N_d; SRO drive (a u in Ry): a^2 w_p N_val.  The fixed point is unchanged; only the Anderson fit changes.
+    subroutine valence_metric()
+      integer :: pq, sq, iq, nq, lq
+      real(dp) :: nv
+      do pq = 1, ncomp
+        nq = cr(pq)%mesh%n; nv = 0.0_dp
+        do sq = 1, nsp
+          iq = offx(pq) + (sq - 1) * (nq + 3)
+          wmix(iq + 1:iq + nq) = wval(iq + 1:iq + nq); nv = nv + sum(wval(iq + 1:iq + nq))
+          do lq = 0, 2; wmix(iq + nq + 1 + lq) = w(pq) * max(qch(pq, sq, lq), 0.0_dp); end do
+        end do
+        if (res%uform) wmix(offu + pq) = res%screen%a**2 * nv
+      end do
+      iq = offh
+      do pq = 1, ncomp
+        if (.not. hub_on(pq)) cycle
+        do sq = 1, nsp; iq = iq + 1; wmix(iq) = w(pq) * max(qch(pq, sq, hubbard_l), 0.0_dp); end do
+      end do
+      if (vb) print '(a)', '  Anderson metric: valence charge of each entry (mix_metric = "valence")'
+    end subroutine valence_metric
+
+    !> step_limit = 'norm': the whole Anderson step is scaled by one factor astep <= 1, so that the RMS step of the potential
+    !> of every sphere and spin in the metric, every +U shift and every a u step are at most 0.15 Ry.  The step keeps its shape,
+    !> so the next history pair stays a secant of the map and the step still points along the residual.  The per-point limit
+    !> ('point') counts its held points in nptclamp.
+    subroutine limit_step()
+      integer :: pq, sq, iq, nq, kq
+      real(dp) :: sw
+      astep = 1.0_dp; nptclamp = 0
+      if (trim(inp%step_limit) /= 'norm') then
         do pq = 1, ncomp
           nq = cr(pq)%mesh%n
           do sq = 1, nsp
             iq = offx(pq) + (sq - 1) * (nq + 3)
-            select case (trim(mv))
-            case ('flat')
-              wmix(iq + 1:iq + nq) = 1.0_dp
-            case ('vol')
-              vs = cr(pq)%mesh%r(nq)**3 / 3.0_dp
-              do kq = 2, nq
-                wmix(iq + kq) = real(nq, dp) * cr(pq)%mesh%r(kq)**2 * (cr(pq)%mesh%r(kq) - cr(pq)%mesh%r(kq - 1)) / vs
-              end do
-              wmix(iq + 1) = 0.0_dp
-            end select
+            nptclamp = nptclamp + count(abs(xnext(iq + 1:iq + nq) - xin(iq + 1:iq + nq)) > 0.15_dp)
           end do
         end do
-        if (vb) print '(2a)', '  EXPERIMENT: Anderson metric on the potentials = ', trim(mv)
+        return
       end if
-      call get_environment_variable('ASR_MIX_ENU_W', mv, ln_, st_)
-      if (st_ == 0 .and. ln_ > 0) then
-        read (mv, *) ew_
-        do pq = 1, ncomp
-          nq = cr(pq)%mesh%n
-          do sq = 1, nsp
-            iq = offx(pq) + (sq - 1) * (nq + 3)
-            wmix(iq + nq + 1:iq + nq + 3) = ew_
-          end do
+      smax = 0.0_dp
+      do pq = 1, ncomp
+        nq = cr(pq)%mesh%n
+        do sq = 1, nsp
+          iq = offx(pq) + (sq - 1) * (nq + 3)
+          sw = sum(wmix(iq + 1:iq + nq))
+          if (sw > 0.0_dp) smax = max(smax, sqrt(sum(wmix(iq + 1:iq + nq) * (xnext(iq + 1:iq + nq) - xin(iq + 1:iq + nq))**2) / sw))
         end do
-        if (vb) print '(a,es10.3)', '  EXPERIMENT: Anderson weight of each E_nu entry = ', ew_
-      end if
-    end subroutine mix_metric_experiment
+      end do
+      if (nhub > 0) smax = max(smax, maxval(abs(xnext(offh + 1:offh + nhub) - xin(offh + 1:offh + nhub))))
+      if (res%uform) smax = max(smax, res%screen%a * maxval(abs(xnext(offu + 1:offu + ncomp) - xin(offu + 1:offu + ncomp))))
+      if (smax > 0.15_dp) astep = 0.15_dp / smax
+      xnext = xin + astep * (xnext - xin)
+    end subroutine limit_step
 
     !> dt = D_T(efv) = int (-df/dE) n(E) dE per site, all spins (states/Ry), at the current parameters: the DOS of the channel
     !> charges (gz) on the contour of asr_contour::contour_nodes_fermi_dos.  The chains run at full depth: the central difference

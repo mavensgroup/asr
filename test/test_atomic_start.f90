@@ -43,6 +43,11 @@ program test_atomic_start
   print '(a,f10.4,a)', '    without a core list (whole density polarised): v_up - v_down at the nucleus', dold, ' Ry'
   call check(dold < -5.0_dp, 'the old start splits the nucleus region by Ry (the defect this test guards)')
   ai%cls(1)%core = core_shells_for([5, 5, 5, 4])
+  ! spin_sign = 0: this class starts unpolarised at any zeta0
+  ai%cls(1)%spin_sign = 0.0_dp
+  call atomic_start(ai, 1, m, c_ry, xf, 2, v, enu)
+  call check_close(maxval(abs(v(:, 1) - v(:, 2))), 0.0_dp, 1.0e-12_dp, 'spin_sign = 0: equal spins at zeta0 = 0.3')
+  ai%cls(1)%spin_sign = 1.0_dp
   ! zeta0 = 0: both spins equal the unpolarised start
   ai%zeta0 = 0.0_dp
   call atomic_start(ai, 1, m, c_ry, xf, 2, v, enu)

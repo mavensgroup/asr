@@ -12,6 +12,10 @@ what is known about its numerics. Non-collinear magnetism is not available.
 * `zeta0` is the initial polarisation of the atomic density.
 * `spin_sign = -1` on a `[[species]]` starts that species antiparallel
   (ferrimagnets, antiferromagnets on `cell` supercells).
+* `spin_sign = 0` starts that species unpolarised (a non-magnetic
+  component in a magnetic compound).
+* The seed polarises only the valence density. The core density is split
+  equally between the spins.
 * For restarts from an existing potential:
 
 ```toml
@@ -28,12 +32,14 @@ start_potential = "run1_pot.dat"   # written earlier by save_potential
 | `asr` | **0.1** | Larger seeds run away |
 
 !!! danger "Runaway with a large seed"
-    In the alloy route the seed is applied to the whole atomic density
-    *including the core*, splitting the core levels by about 13 Ry at the
-    nucleus and starting at ≈ 3 μ<sub>B</sub>. For bcc Fe, `zeta0 = 0.4` **runs
-    away** (moment → 8, \(E_F\) → +1.5 Ry) for every mixing strength and contour
-    resolution tried, while `zeta0 = 0.1` converges in 35 iterations. A seed
-    that polarises only the valence region is planned.
+    Earlier versions applied the seed to the whole atomic density
+    *including the core*. That split the core levels by about 13 Ry at the
+    nucleus in Fe and started at ≈ 3 μ<sub>B</sub>. With that start, bcc Fe at
+    `zeta0 = 0.4` **ran away** (moment → 8, \(E_F\) → +1.5 Ry) for every mixing
+    strength and contour resolution tried, while `zeta0 = 0.1` converged in 35
+    iterations. The seed now polarises only the valence density. The
+    `zeta0 = 0.4` case has not been repeated with the new start, so the
+    defaults are unchanged.
 
 ## What to expect
 

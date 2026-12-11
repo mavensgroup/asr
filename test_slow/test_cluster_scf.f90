@@ -70,6 +70,8 @@ program test_cluster_scf
   call run_case('B2 CuZn ed3', cuzn, [652, 652], -1.6865670580707279e-01_dp, -3.4397395544299511e+03_dp, &
                 [0.0_dp, 0.0_dp, 0.0_dp, 0.0_dp], &
                 [2.0783556868894948e-01_dp, -1.8163836123302701e-01_dp, -2.2353607061289793e-01_dp, 1.5084347073269555e-01_dp])
+  if (.not. prt) call run_options('bcc FeCo', feco)
+  if (.not. prt) call run_options('fcc FeNiCr SRO', fenicr)
   if (.not. prt) call run_nias_pipeline()
   if (.not. prt) call run_window()
   call report()
@@ -206,4 +208,33 @@ contains
     call check(maxval(abs([(r%comp(p)%moment, p=1, r%ncomp)] - mom)) < 1.0e-7_dp, tag//': moments of the box code (1e-7)')
     call check(maxval(abs([(r%comp(p)%qnet, p=1, r%ncomp)] - qnet)) < 1.0e-7_dp, tag//': net charges of the box code (1e-7)')
   end subroutine run_case
+
+  !> [scf] mixing options on the class SCF (spin; SRO drive), two iterations from free atoms.  mix_metric = "valence": the first
+  !> step has no Anderson history, so the metric does not enter and the second iteration equals the default exactly.
+  !> step_limit = "norm" with converge_enu: the first iteration equals the default; the second runs (finite).  It does not stay
+  !> near the default: from free atoms the first residual is several Ry where the metric weight is small, the norm limit lets
+  !> those points move by the full linear step.  Measured dV at iteration 2 (norm, per point): bcc FeCo 1.43, 0.64; fcc FeNiCr SRO
+  !> 5.52, 0.98.
+  subroutine run_options(tag, txt)
+    character(len=*), intent(in) :: tag, txt
+    type(run_input_t) :: inp
+    type(class_scf_result_t) :: r0, r1
+    character(len=:), allocatable :: msg
+    character(len=*), parameter :: f = 'build/test_cluster_scf_opt.toml'
+    integer :: u
+    open (newunit=u, file=f, status='replace'); write (u, '(a)') txt; close (u)
+    call read_run_input(f, inp, msg); call class_species(inp); inp%ci%ndos = 0
+    call class_scf(inp%ci, r0)
+    inp%ci%mix_metric = 'valence'
+    call class_scf(inp%ci, r1)
+    print '(2x,a,a,es11.3)', tag, ': mix_metric valence, E(it 2) - default ', r1%hist_etot(2) - r0%hist_etot(2)
+    call check(abs(r1%hist_etot(2) - r0%hist_etot(2)) < 1.0e-10_dp, tag//': mix_metric valence, second iteration as the default')
+    inp%ci%step_limit = 'norm'; inp%ci%converge_enu = .true.
+    call class_scf(inp%ci, r1)
+    print '(2x,a,a,2es11.3,a,2es11.3)', tag, ': + step_limit norm, converge_enu: E(it 1), E(it 2) - default ', &
+      r1%hist_etot(1) - r0%hist_etot(1), r1%hist_etot(2) - r0%hist_etot(2), ';  dV it 2 (default, norm)', r0%hist_dv(2), r1%hist_dv(2)
+    call check(abs(r1%hist_etot(1) - r0%hist_etot(1)) < 1.0e-10_dp, tag//': step_limit norm, first iteration as the default')
+    call check(abs(r1%hist_etot(2)) < huge(1.0_dp) .and. r1%hist_etot(2) == r1%hist_etot(2), &
+               tag//': step_limit norm, second iteration runs (finite energy)')
+  end subroutine run_options
 end program test_cluster_scf

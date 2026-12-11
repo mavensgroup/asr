@@ -21,7 +21,7 @@ The atomic data from which the code generates all potential parameters itself
 | `nval` | yes | Number of valence electrons, \(1\le\) `nval` \(\le z\); `0` with `z = 0` |
 | `konfig` | no | `[ns, np, nd, nf]`: valence principal quantum numbers, e.g. `[4, 4, 3, 4]` for Fe (the default); `[1, 2, 3, 4]` (no core) for `z = 0` |
 | `occupations` | no | `[n_s, n_d]` of the neutral-atom start, e.g. `[2.0, 6.0]` for Fe; `[0, 0]` for `z = 0` |
-| `spin_sign` | no (`1`) | `1` or `-1`: sign of the start polarisation of this species |
+| `spin_sign` | no (`1`) | `1`, `-1` or `0`: sign of the start polarisation of this species; `0` starts it unpolarised |
 | `hubbard_u` | no | \(U\) of the d shell in **eV**, \(\ge 0\). Switches on DFT+U for this species ([DFT+U](../theory/hubbard.html)) |
 | `hubbard_j` | no (`0`) | \(J\) in **eV**, \(0\le J\le U\). Needs `hubbard_u`. The code uses \(U_\text{eff}=U-J\) |
 | `hubbard_l` | no (`2`) | The shell of the correction. Only `2` (d) is supported. Needs `hubbard_u` |
@@ -93,6 +93,9 @@ The resolved input in `asr.out` lists `hubbard_u`, `hubbard_j` and `hubbard_l` f
 | `mixing` | `0.3` | Anderson mixing parameter |
 | `tolerance` | `1e-5` (`1e-6` for `kspace`) | Convergence of the potential, Ry |
 | `max_iterations` | `60` (`100` for `kspace`) | Iteration limit |
+| `mix_metric` | `"radial"` | Weight of each entry in the Anderson metric. `"radial"` weights a mesh point by \((r/(1+r))^2\) and each \(E_\nu\) by 1. `"valence"` weights an entry by the valence charge it acts on: a mesh point by the valence density times the volume element, an \(E_\nu\) by the charge of its channel, a +U shift by the charge of its shell. Optional, not a tested default |
+| `step_limit` | `"point"` | Limit on one mixing step. `"point"` holds each mesh point to 0.15 Ry. `"norm"` scales the whole step so that the largest weighted RMS step of a sphere is 0.15 Ry. From free atoms `"norm"` can overshoot, because large residuals in regions of small weight take the full step. Optional |
+| `converge_enu` | `false` | `true`: the run stops only when the largest \(E_\nu\) residual is also below `tolerance`. The report always shows the last \(E_\nu\) residual |
 
 Keys read with `method = "asr"` only:
 

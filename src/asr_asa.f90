@@ -57,6 +57,9 @@ module asr_asa
     integer :: mix_history = 8              !! Anderson mixing history
     real(dp) :: dvmax = 0.15_dp             !! safety clamp: max change of the potential per iteration, per point (Ry)
     real(dp) :: denumax = 0.08_dp           !! safety clamp: max change of E_nu per iteration (Ry)
+    character(len=8) :: mix_metric = 'radial'   !! Anderson metric: 'radial' | 'valence' (as asr_class_scf)
+    character(len=8) :: step_limit = 'point'    !! step limit dvmax: 'point' (per mesh point) | 'norm' (one scale of the step)
+    logical :: converge_enu = .false.           !! stop on max(dV, max |E_nu,out - E_nu,in|)
     logical :: second_order = .false.       !! diagnostic: orthogonal H = E_nu + h - h o h instead of the generalised problem; it depends on
                                             !! alpha, so it is the recursion Hamiltonian only with std_alpha
     logical :: trace = .false.              !! print per iteration, class and spin: E_nu, C, sqrt(Delta)_d, q0, V(S), Madelung shift
@@ -92,6 +95,7 @@ module asr_asa
     integer :: nfloor = 0
     !! SCF history, rows 1:iter (dV in Ry; moment in mu_B and qnet in electrons per class; total energy per atom in Ry)
     real(dp), allocatable :: hist_dv(:), hist_ef(:), hist_moment(:, :), hist_qnet(:, :), hist_etot(:)
+    real(dp), allocatable :: hist_denu(:)            !! max |E_nu,out - E_nu,in| per iteration (Ry)
     !> report data, last iteration.  eterm(n_et): the terms of etot per atom (asr_runstats et_*; their sum is etot to rounding;
     !> et_sim is 0: no alloy); ecomp(n_et, class): the same per atom of the class (eterm = sum_c natc_c ecomp(:, c) / nat).
     real(dp) :: eterm(n_et) = 0.0_dp
@@ -164,7 +168,9 @@ contains
     logical, allocatable :: hub_on(:)                  ! +U: classes with U_eff > 0
     real(dp), allocatable :: hubv(:, :), hubo(:, :)    ! +U: shift V_sigma (Ry) of the d channel, input (mixed) and output
     integer :: offh, nhub
-    real(dp) :: eh, qd
+    real(dp) :: eh, qd, denu, astep, smax, sw
+    real(dp), allocatable :: wval(:)                  ! valence metric of the potentials (mix_metric = 'valence')
+    integer :: nptclamp
 
     tw0 = wall_seconds(); tc0 = cpu_seconds()
     call timer_start(res%timer, tb_setup)
@@ -181,6 +187,7 @@ contains
     allocate (res%hist_dv(inp%maxit), res%hist_ef(inp%maxit), res%hist_moment(inp%maxit, ncl), res%hist_qnet(inp%maxit, ncl), &
               res%hist_etot(inp%maxit), esum(ncl))
     res%hist_dv = 0.0_dp; res%hist_ef = 0.0_dp; res%hist_moment = 0.0_dp; res%hist_qnet = 0.0_dp; res%hist_etot = 0.0_dp
+    allocate (res%hist_denu(inp%maxit)); res%hist_denu = 0.0_dp
     allocate (res%hist_wall(inp%maxit), ecl(n_et, ncl)); res%hist_wall = 0.0_dp; ecl = 0.0_dp
     vmad = 0.0_dp
     allocate (phimad(cell%nat, cell%nat), qatom(cell%nat), vmad_at(cell%nat))
@@ -266,7 +273,7 @@ contains
       end do
       ! (3) charge densities per class / spin (valence from moments, core relaxed in V_s)
       if (.not. allocated(vnew)) allocate (vnew(maxval(cr(:)%mesh%n), nsp))
-      dv = 0.0_dp
+      dv = 0.0_dp; denu = 0.0_dp
       do ic = 1, ncl
         n = cr(ic)%mesh%n
         allocate (nval(n, nsp, 1), ncore(n, nsp, 1), tmp(n), cum(n), yc(2, 0:0, n))
@@ -300,6 +307,12 @@ contains
           end do
         end do
         cr(ic)%nrad = nval(:, :, 1) + ncore(:, :, 1)
+        if (trim(inp%mix_metric) == 'valence' .and. .not. allocated(wmix)) then   ! the valence metric, from the first iteration
+          if (.not. allocated(wval)) allocate (wval(nx))
+          do s = 1, nsp
+            wval(offx(ic) + (s - 1) * n + 1:offx(ic) + s * n) = natc(ic) * max(nval(1:n, s, 1), 0.0_dp) * cr(ic)%mesh%drdt(1:n)
+          end do
+        end if
         do s = 1, nsp
           tmp(1) = 0.0_dp
           tmp(2:n) = cr(ic)%nrad(2:n, s) * (cr(ic)%v(2:n, s) + 2.0_dp * inp%cls(ic)%z / cr(ic)%mesh%r(2:n))
@@ -373,6 +386,7 @@ contains
             etgt = enu(l, s, ic) + 0.7_dp * ratio
             lmv = clamp_enu(cr(ic)%mesh, cr(ic)%v(:, s), l, inp%cls(ic)%nvl(l) - l - 1, inp%cls(ic)%z, c, etgt)
             xout(offx(ic) + n * nsp + 3 * (s - 1) + l + 1) = etgt
+            denu = max(denu, abs(etgt - xin(offx(ic) + n * nsp + 3 * (s - 1) + l + 1)))
           end do
         end do
         deallocate (ntot, vh, exc, vxc, rho)
@@ -416,9 +430,53 @@ contains
           n = cr(ic)%mesh%n
           do s = 1, nsp; ii = ii + 1; wmix(ii) = sum((cr(ic)%mesh%r(1:n) / (1.0_dp + cr(ic)%mesh%r(1:n)))**2); end do
         end do
+        ! mix_metric = 'valence': each entry weighed by the valence charge it acts on (electrons Ry^2 in every term): potential
+        ! points natc n_val dr (wval), E_nu natc times the channel charge, +U shift natc N_d (as asr_class_scf)
+        if (trim(inp%mix_metric) == 'valence') then
+          ii = offh
+          do ic = 1, ncl
+            n = cr(ic)%mesh%n
+            wmix(offx(ic) + 1:offx(ic) + n * nsp) = wval(offx(ic) + 1:offx(ic) + n * nsp)
+            do s = 1, nsp
+              do l = 0, 2
+                qd = cr(ic)%q(0, l, s); if (.not. inp%second_order) qd = qd + cr(ic)%pp(l, s)%p * cr(ic)%q(2, l, s)
+                wmix(offx(ic) + n * nsp + 3 * (s - 1) + l + 1) = natc(ic) * max(qd, 0.0_dp)
+              end do
+            end do
+            if (.not. hub_on(ic)) cycle
+            do s = 1, nsp
+              ii = ii + 1
+              qd = cr(ic)%q(0, hubbard_l, s); if (.not. inp%second_order) qd = qd + cr(ic)%pp(hubbard_l, s)%p * cr(ic)%q(2, hubbard_l, s)
+              wmix(ii) = natc(ic) * max(qd, 0.0_dp)
+            end do
+          end do
+          if (vb) print '(a)', '  Anderson metric: valence charge of each entry (mix_metric = "valence")'
+        end if
       end if
       call scf_dump_k()
       call anderson_step(mixer, xin, xout, inp%beta, xnext, wmix)
+      ! step limit: 'norm' scales the whole step so that the RMS step of every sphere and spin in the metric and every +U shift
+      ! are at most dvmax (the step keeps its shape); 'point' holds each mesh point at dvmax (below) and counts the held points
+      astep = 1.0_dp; nptclamp = 0
+      if (trim(inp%step_limit) == 'norm') then
+        smax = 0.0_dp
+        do ic = 1, ncl
+          n = cr(ic)%mesh%n
+          do s = 1, nsp
+            ii = offx(ic) + (s - 1) * n
+            sw = sum(wmix(ii + 1:ii + n))
+            if (sw > 0.0_dp) smax = max(smax, sqrt(sum(wmix(ii + 1:ii + n) * (xnext(ii + 1:ii + n) - xin(ii + 1:ii + n))**2) / sw))
+          end do
+        end do
+        if (nhub > 0) smax = max(smax, maxval(abs(xnext(offh + 1:offh + nhub) - xin(offh + 1:offh + nhub))))
+        if (smax > inp%dvmax) astep = inp%dvmax / smax
+        xnext = xin + astep * (xnext - xin)
+      else
+        do ic = 1, ncl
+          n = cr(ic)%mesh%n
+          nptclamp = nptclamp + count(abs(xnext(offx(ic) + 1:offx(ic) + n * nsp) - xin(offx(ic) + 1:offx(ic) + n * nsp)) > inp%dvmax)
+        end do
+      end if
       ii = offh                                    ! +U shift: the step limit of the potentials
       do ic = 1, ncl
         if (.not. hub_on(ic)) cycle
@@ -431,10 +489,12 @@ contains
       do ic = 1, ncl
         n = cr(ic)%mesh%n
         do s = 1, nsp
-          do ii = 1, n
-            xnext(offx(ic) + (s - 1) * n + ii) = xin(offx(ic) + (s - 1) * n + ii) &
-              + max(-inp%dvmax, min(inp%dvmax, xnext(offx(ic) + (s - 1) * n + ii) - xin(offx(ic) + (s - 1) * n + ii)))
-          end do
+          if (trim(inp%step_limit) /= 'norm') then
+            do ii = 1, n
+              xnext(offx(ic) + (s - 1) * n + ii) = xin(offx(ic) + (s - 1) * n + ii) &
+                + max(-inp%dvmax, min(inp%dvmax, xnext(offx(ic) + (s - 1) * n + ii) - xin(offx(ic) + (s - 1) * n + ii)))
+            end do
+          end if
           cr(ic)%v(2:n, s) = xnext(offx(ic) + (s - 1) * n + 2:offx(ic) + s * n) - 2.0_dp * inp%cls(ic)%z / cr(ic)%mesh%r(2:n)
           cr(ic)%v(1, s) = cr(ic)%v(2, s)
           do l = 0, 2
@@ -456,7 +516,7 @@ contains
       res%ecomp = ecl; res%eterm = matmul(ecl, real(natc, dp)) / real(cell%nat, dp)
       res%hist_wall(it) = wall_seconds() - tw_it
       res%iter = it; res%dv = dv; res%ef = ef; res%etot = etot; res%eband = eband; res%sumev = sumev
-      res%hist_dv(it) = dv; res%hist_ef(it) = ef; res%hist_etot(it) = etot
+      res%hist_dv(it) = dv; res%hist_ef(it) = ef; res%hist_etot(it) = etot; res%hist_denu(it) = denu
       do ic = 1, ncl; res%hist_moment(it, ic) = cr(ic)%moment; res%hist_qnet(it, ic) = cr(ic)%qnet; end do
       if (vb) then
         write (*, '(a,i4,a,es10.3,a,f10.6)', advance='no') 'it', it, '  dV=', dv, '  EF=', ef
@@ -465,12 +525,17 @@ contains
         write (*, '(a)', advance='no') '  qnet='
         do ic = 1, ncl; write (*, '(f9.5)', advance='no') cr(ic)%qnet; end do
         write (*, *)
+        if (trim(inp%step_limit) == 'norm') then
+          print '(a,f8.5,a,es10.3)', '      step limit (norm): scale of the Anderson step ', astep, '  max dE_nu=', denu
+        else
+          print '(a,i0,a,es10.3)', '      step limit (point): mesh points held at dvmax ', nptclamp, '  max dE_nu=', denu
+        end if
         do ic = 1, ncl
           if (hub_on(ic)) print '(a,i0,a,*(f9.5))', '      +U class ', ic, ': per spin shift out, next shift in (Ry)', &
             hubo(1:nsp, ic), hubv(1:nsp, ic)
         end do
       end if
-      if (dv < inp%tol .and. it > 3) then; res%converged = (res%nclamp == 0); exit; end if
+      if (merge(max(dv, denu), dv, inp%converge_enu) < inp%tol .and. it > 3) then; res%converged = (res%nclamp == 0); exit; end if
     end do
     if (res%nclamp > 0 .and. vb) print '(a,i0,a)', '  WARNING: E_nu held at the top of its band window in the last iteration (', res%nclamp, &
       ' channels): not a fixed point, the result depends on the window margin'

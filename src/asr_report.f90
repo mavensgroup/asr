@@ -219,6 +219,8 @@ module asr_report
     real(dp) :: dvmax = 0.15_dp
     real(dp) :: denumax = 0.08_dp
     real(dp) :: tol = 1.0e-5_dp
+    character(len=8) :: mix_metric = 'radial', step_limit = 'point'
+    logical :: converge_enu = .false.
 
     ! Structure
     character(len=16) :: lattice = ''
@@ -606,8 +608,19 @@ contains
     write (line, '(a,a,a,a,a)') '                      step limits ', trim(ftoa(r%dvmax, 2)), ' Ry (V), ', trim(ftoa(r%denumax, 2)), &
       ' Ry (E_nu)'
     call wline(u, line)
+    if (trim(r%mix_metric) == 'valence') then
+      call wline(u, '                      metric: valence charge of each entry (mix_metric = "valence")')
+    else
+      call wline(u, '                      metric: (r/(1+r))^2 per mesh point, 1 per E_nu')
+    end if
+    if (trim(r%step_limit) == 'norm') then
+      call wline(u, '                      step limit on the RMS step of each sphere and spin, one scale (step_limit = "norm")')
+    else
+      call wline(u, '                      step limit per mesh point')
+    end if
     write (line, '(a,a,a)') ' convergence        : max over r of r/(1+r) |V_out - V_in| < ', trim(esf(r%tol, 1)), ' Ry'
     call wline(u, line)
+    if (r%converge_enu) call wline(u, '                      and max |E_nu,out - E_nu,in| below the same tolerance')
     if (r%sro%uform) then
       call wline(u, '                      and a |u_out - u_in| of the SRO drive;  E_nu inside its band window')
     else
@@ -1121,6 +1134,15 @@ contains
     if (r%converged) then; st = 'OK'; else; st = 'FAIL'; end if
     call wcheck(u, 'SCF converged (dV)', trim(esf(r%hist_dv(max(1, r%iter)), 1)) // ' Ry', trim(esf(r%tol, 1)) // ' Ry', st)
 
+    if (allocated(r%hist_denu)) then
+      if (r%converge_enu) then
+        if (r%hist_denu(max(1, r%iter)) < r%tol) then; st = 'OK'; else; st = 'FAIL'; end if
+        call wcheck(u, 'E_nu residual, last iteration', trim(esf(r%hist_denu(max(1, r%iter)), 1)) // ' Ry', &
+                    trim(esf(r%tol, 1)) // ' Ry', st)
+      else
+        call wcheck(u, 'E_nu residual, last iteration', trim(esf(r%hist_denu(max(1, r%iter)), 1)) // ' Ry', 'info', 'OK')
+      end if
+    end if
     if (r%nclamp == 0) then; st = 'OK'; else; st = 'FAIL'; end if
     call wcheck(u, 'E_nu held at its window, last / whole run', trim(itoa(r%nclamp)) // ' / ' // trim(itoa(r%nclamp_run)), '0', st)
     if (r%nfloor > 0) call wcheck(u, 'E_nu at the floor D_l = l, last iteration', trim(itoa(r%nfloor)), 'info', 'OK')
