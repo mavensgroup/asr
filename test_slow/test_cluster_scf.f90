@@ -1,7 +1,8 @@
 !> Gate C of notes/DESIGN_structures.md: the class SCF on the site cluster of the structure (asr_crystal_graph) reproduces the
 !> class SCF of the periodic half-lattice box (asr_lattices) where that box does not wrap around.  At levels 2 the closure reaches
 !> 4 bonds (at most 4 alat with the default cluster_radius 1.2), so a box of 10 cubes holds every reachable site once.  The
-!> reference numbers below come from the box code (commit 3353591, supercell = 10).  Small settings, two SCF iterations from
+!> reference numbers below come from the box code (commit 93014fd, supercell = 10; the two spin cases with the valence-only
+!> spin split of the start of commit 04ca907 applied there).  Small settings, two SCF iterations from
 !> free atoms; the numbers are not converged.  Cases: bcc FeCo (spin), L2_1 Co2Fe0.4Cr0.6Al (period 2, three sublattices,
 !> partial disorder, spin), fcc FeNiCr with first-shell SRO, B2-type CuZn on two sublattices through route ed3.
 !> Checked: the augmented-space node count of every sublattice (exact), E_F, the total energy, every component moment and net
@@ -58,17 +59,19 @@ program test_cluster_scf
   prt = .false.
   if (command_argument_count() >= 1) then; call get_command_argument(1, arg); prt = trim(arg) == 'REF=print'; end if
   print '(a)', 'test_cluster_scf'
-  call run_case('bcc FeCo', feco, [652], -3.6974052776241245e-01_dp, -2.6382141589607245e+03_dp, &
-                [2.2615112086433653e+00_dp, 1.6990970325126857e+00_dp], [6.5606624146262504e-02_dp, -9.8410304179537889e-02_dp])
-  call run_case('L2_1 Co2Fe0.4Cr0.6Al', heusler, [348, 229, 182], -3.7009722269919343e-01_dp, -2.0812638865115482e+03_dp, &
-                [1.0423340363627753e+00_dp, -6.0680807970516101e-02_dp, 2.4235386093174869e+00_dp, 1.9663162734337110e+00_dp], &
-                [5.2878261797863502e-01_dp, -1.0034240898547910e+00_dp, -3.0830477613642060e-01_dp, 1.1530036484840522e-01_dp])
+  call run_case('bcc FeCo', feco, [652], -4.1953525602664410e-01_dp, -2.6381313680373714e+03_dp, &
+                [1.5146703919379199e+00_dp, 1.3675387386595645e+00_dp], [2.7145833942528341e-01_dp, -4.0718787203585904e-01_dp])
+  call run_case('L2_1 Co2Fe0.4Cr0.6Al', heusler, [348, 229, 182], -3.7917145697953358e-01_dp, -2.0809281221802771e+03_dp, &
+                [3.4689605138663859e-01_dp, 6.5218358352032435e-03_dp, 1.2404491687778703e+00_dp, 3.1045296215428753e-01_dp], &
+                [8.9662380868886160e-01_dp, -1.0022789145758821e+00_dp, 1.4237865318790810e-01_dp, -1.4132011965382354e+00_dp])
   call run_case('fcc FeNiCr SRO', fenicr, [2143], -3.7769246264264722e-01_dp, -2.5222479263826299e+03_dp, &
                 [0.0_dp, 0.0_dp, 0.0_dp], &
                 [9.8330939188631561e-02_dp, 6.7214038138793342e-01_dp, -7.9499105916784174e-01_dp])
   call run_case('B2 CuZn ed3', cuzn, [652, 652], -1.6865670580707279e-01_dp, -3.4397395544299511e+03_dp, &
                 [0.0_dp, 0.0_dp, 0.0_dp, 0.0_dp], &
                 [2.0783556868894948e-01_dp, -1.8163836123302701e-01_dp, -2.2353607061289793e-01_dp, 1.5084347073269555e-01_dp])
+  if (.not. prt) call run_options('bcc FeCo', feco)
+  if (.not. prt) call run_options('fcc FeNiCr SRO', fenicr)
   if (.not. prt) call run_nias_pipeline()
   if (.not. prt) call run_window()
   call report()
@@ -205,4 +208,33 @@ contains
     call check(maxval(abs([(r%comp(p)%moment, p=1, r%ncomp)] - mom)) < 1.0e-7_dp, tag//': moments of the box code (1e-7)')
     call check(maxval(abs([(r%comp(p)%qnet, p=1, r%ncomp)] - qnet)) < 1.0e-7_dp, tag//': net charges of the box code (1e-7)')
   end subroutine run_case
+
+  !> [scf] mixing options on the class SCF (spin; SRO drive), two iterations from free atoms.  mix_metric = "valence": the first
+  !> step has no Anderson history, so the metric does not enter and the second iteration equals the default exactly.
+  !> step_limit = "norm" with converge_enu: the first iteration equals the default; the second runs (finite).  It does not stay
+  !> near the default: from free atoms the first residual is several Ry where the metric weight is small, the norm limit lets
+  !> those points move by the full linear step.  Measured dV at iteration 2 (norm, per point): bcc FeCo 1.43, 0.64; fcc FeNiCr SRO
+  !> 5.52, 0.98.
+  subroutine run_options(tag, txt)
+    character(len=*), intent(in) :: tag, txt
+    type(run_input_t) :: inp
+    type(class_scf_result_t) :: r0, r1
+    character(len=:), allocatable :: msg
+    character(len=*), parameter :: f = 'build/test_cluster_scf_opt.toml'
+    integer :: u
+    open (newunit=u, file=f, status='replace'); write (u, '(a)') txt; close (u)
+    call read_run_input(f, inp, msg); call class_species(inp); inp%ci%ndos = 0
+    call class_scf(inp%ci, r0)
+    inp%ci%mix_metric = 'valence'
+    call class_scf(inp%ci, r1)
+    print '(2x,a,a,es11.3)', tag, ': mix_metric valence, E(it 2) - default ', r1%hist_etot(2) - r0%hist_etot(2)
+    call check(abs(r1%hist_etot(2) - r0%hist_etot(2)) < 1.0e-10_dp, tag//': mix_metric valence, second iteration as the default')
+    inp%ci%step_limit = 'norm'; inp%ci%converge_enu = .true.
+    call class_scf(inp%ci, r1)
+    print '(2x,a,a,2es11.3,a,2es11.3)', tag, ': + step_limit norm, converge_enu: E(it 1), E(it 2) - default ', &
+      r1%hist_etot(1) - r0%hist_etot(1), r1%hist_etot(2) - r0%hist_etot(2), ';  dV it 2 (default, norm)', r0%hist_dv(2), r1%hist_dv(2)
+    call check(abs(r1%hist_etot(1) - r0%hist_etot(1)) < 1.0e-10_dp, tag//': step_limit norm, first iteration as the default')
+    call check(abs(r1%hist_etot(2)) < huge(1.0_dp) .and. r1%hist_etot(2) == r1%hist_etot(2), &
+               tag//': step_limit norm, second iteration runs (finite energy)')
+  end subroutine run_options
 end program test_cluster_scf

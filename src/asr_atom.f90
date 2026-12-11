@@ -17,6 +17,7 @@ module asr_atom
   type :: atom_result_t
     type(radmesh_t) :: mesh
     real(dp), allocatable :: v(:), rho(:), nr(:)     !! V_true(r), rho(r) (e/bohr^3), nr = 4 pi r^2 rho
+    real(dp), allocatable :: rhoc(:)                 !! core part of rho (e/bohr^3); only when solve_atom gets core
     real(dp), allocatable :: eps(:)
     real(dp) :: etot = 0.0_dp                        !! Ry
     integer :: iter = 0
@@ -68,20 +69,24 @@ contains
     if (present(qtot)) qtot = q(n)
   end subroutine poisson_hartree
 
-  subroutine solve_atom(z, shells, xcname, rmax, a, relativistic, res, maxit, tol, mix)
+  subroutine solve_atom(z, shells, xcname, rmax, a, relativistic, res, maxit, tol, mix, core)
     real(dp), intent(in) :: z, rmax, a
     type(shell_t), intent(in) :: shells(:)
+    logical, intent(in), optional :: core(:)          !! core(is): shell is a core shell; then res%rhoc holds their density
     character(len=*), intent(in) :: xcname
     logical, intent(in) :: relativistic
     type(atom_result_t), intent(out) :: res
     integer, intent(in), optional :: maxit
     real(dp), intent(in), optional :: tol, mix
     type(xc_lda_t) :: xf
-    real(dp), allocatable :: v(:), vnew(:), vh(:), exc(:), vxc(:), rho(:), nrr(:), y(:, :, :), tmp(:), cum(:)
+    real(dp), allocatable :: v(:), vnew(:), vh(:), exc(:), vxc(:), rho(:), nrr(:), y(:, :, :), tmp(:), cum(:), nrc(:)
     real(dp) :: c, beta, dv, eps, e1, e2, etot, ehar, exc_int, vxc_int, sumeps
     integer :: it, nit, is, n, isph, i, nod
     real(dp) :: tl
 
+    if (present(core)) then
+      if (size(core) /= size(shells)) error stop 'solve_atom: the core mask needs one entry per shell'
+    end if
     nit = 200; if (present(maxit)) nit = maxit
     tl = 1.0e-9_dp; if (present(tol)) tl = tol
     beta = 0.3_dp; if (present(mix)) beta = mix
@@ -89,7 +94,7 @@ contains
     call make_radmesh(z, rmax, a, res%mesh, c)
     n = res%mesh%n
     isph = n; if (mod(isph, 2) == 0) isph = isph - 1
-    allocate (v(n), vnew(n), vh(n), exc(n), vxc(n), rho(n), nrr(n), tmp(n), cum(n), res%eps(size(shells)))
+    allocate (v(n), vnew(n), vh(n), exc(n), vxc(n), rho(n), nrr(n), tmp(n), cum(n), nrc(n), res%eps(size(shells)))
     allocate (y(2, 0:0, isph))
     call xc_init(xf, xcname)
     ! start: Thomas-Fermi-like screened Coulomb
@@ -102,13 +107,16 @@ contains
     v(1) = v(2)
     res%converged = .false.
     do it = 1, nit
-      nrr = 0.0_dp; sumeps = 0.0_dp
+      nrr = 0.0_dp; nrc = 0.0_dp; sumeps = 0.0_dp
       do is = 1, size(shells)
         nod = shells(is)%n - shells(is)%l - 1
         call bound_state(res%mesh, v, shells(is)%l, nod, z, c, isph, -1.6_dp * z * z - 20.0_dp, -1.0e-4_dp, eps, y)
         res%eps(is) = eps
         sumeps = sumeps + shells(is)%occ * eps
         nrr(1:isph) = nrr(1:isph) + shells(is)%occ * (y(1, 0, 1:isph)**2 + y(2, 0, 1:isph)**2 / c**2)
+        if (present(core)) then
+          if (core(is)) nrc(1:isph) = nrc(1:isph) + shells(is)%occ * (y(1, 0, 1:isph)**2 + y(2, 0, 1:isph)**2 / c**2)
+        end if
       end do
       ! charge density and potentials from the output density
       rho = 0.0_dp
@@ -136,6 +144,11 @@ contains
     res%etot = etot
     allocate (res%v(n), res%rho(n), res%nr(n))
     res%v = v; res%rho = rho; res%nr = nrr
+    if (present(core)) then
+      allocate (res%rhoc(n)); res%rhoc = 0.0_dp
+      do i = 2, n; res%rhoc(i) = nrc(i) / (4.0_dp * pi * res%mesh%r(i)**2); end do
+      res%rhoc(1) = res%rhoc(2)
+    end if
     e1 = 0.0_dp; e2 = 0.0_dp
   end subroutine solve_atom
 end module asr_atom

@@ -39,6 +39,7 @@ contains
     ai%xc = inp%xc; ai%sigma = inp%sigma; ai%nspin = inp%spin; ai%nk = inp%nk; ai%bz = inp%bz
     ai%smear = inp%smear; ai%beta = inp%mixing; ai%maxit = inp%maxit; ai%tol = inp%tolerance
     ai%relativistic = inp%relativistic; ai%zeta0 = inp%zeta0; ai%trace = inp%trace
+    ai%mix_metric = inp%mix_metric; ai%step_limit = inp%step_limit; ai%converge_enu = inp%converge_enu
     ai%second_order = inp%second_order; ai%alpha_scale = inp%alpha_scale; ai%std_alpha = inp%std_alpha
     ! classes: one per species, or (lattice = "cell", site_classes) one per site
     if (inp%lattice == 'cell' .and. inp%site_classes) then
@@ -231,6 +232,7 @@ contains
     rep%mix_type = 'Anderson'
     rep%mix_beta = inp%mixing
     rep%tol = inp%tolerance
+    rep%mix_metric = inp%mix_metric; rep%step_limit = inp%step_limit; rep%converge_enu = inp%converge_enu
 
     ! Structure
     rep%lattice = trim(inp%lattice)
@@ -321,6 +323,7 @@ contains
     if (allocated(res%ecomp)) rep%ecomp = res%ecomp
     if (allocated(res%hist_etot)) rep%hist_etot = res%hist_etot
     if (allocated(res%hist_dv)) rep%hist_dv = res%hist_dv
+    if (allocated(res%hist_denu)) rep%hist_denu = res%hist_denu
     if (allocated(res%hist_ef)) rep%hist_ef = res%hist_ef
     if (allocated(res%hist_wall)) rep%hist_wall = res%hist_wall
     if (allocated(res%hist_moment)) rep%hist_moment = res%hist_moment

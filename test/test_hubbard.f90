@@ -327,6 +327,26 @@ contains
     call check(r0%eterm(et_hubbard) == 0.0_dp, '(C) asa_scf without +U: et_hubbard = 0')
     call check(abs(res%cls(1)%moment) > abs(r0%cls(1)%moment) + 0.05_dp, &
                '(C) asa_scf: +U enlarges the moment of bcc Fe (exchange splitting grows by U_eff m_d / 5)')
+    ! [scf] mixing options change the path, not the fixed point: the valence metric with the step limit in the norm, and the
+    ! stop on the E_nu residual as well, reach the same state (+U on, so the +U entries of the metric are exercised)
+    block
+      type(asa_result_t) :: rm, re
+      inp%mix_metric = 'valence'; inp%step_limit = 'norm'
+      call asa_scf(inp, cell, rm)
+      inp%mix_metric = 'radial'; inp%step_limit = 'point'; inp%converge_enu = .true.
+      call asa_scf(inp, cell, re)
+      inp%converge_enu = .false.
+      print '(a,3i4,a,2es10.2,a,2es10.2,a,es9.2,a,es9.2)', '    mixing options: iterations (default, valence+norm, E_nu stop)', &
+        res%iter, rm%iter, re%iter, '  dE', rm%etot - res%etot, re%etot - res%etot, '  dm', &
+        rm%cls(1)%moment - res%cls(1)%moment, re%cls(1)%moment - res%cls(1)%moment, &
+        '  E_nu residual (default, E_nu stop)', res%hist_denu(res%iter), ' ', re%hist_denu(re%iter)
+      call check(rm%converged .and. re%converged, '(M) asa_scf: valence metric + norm step limit, and the E_nu stop, converge')
+      call check(abs(rm%etot - res%etot) < 1.0e-6_dp .and. abs(rm%cls(1)%moment - res%cls(1)%moment) < 1.0e-5_dp, &
+                 '(M) valence metric + norm step limit: the same fixed point (E 1e-6 Ry, m 1e-5)')
+      call check(abs(re%etot - res%etot) < 1.0e-6_dp .and. abs(re%cls(1)%moment - res%cls(1)%moment) < 1.0e-5_dp, &
+                 '(M) E_nu stop: the same fixed point (E 1e-6 Ry, m 1e-5)')
+      call check(re%hist_denu(re%iter) < inp%tol, '(M) E_nu stop: the last E_nu residual is below the tolerance')
+    end block
   end subroutine kspace_scf
 
   subroutine input_keys()

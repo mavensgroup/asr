@@ -13,7 +13,7 @@
 !>                  positions the sublattices take the prototype's labels, or one site each; with the prototype's optional sites
 !>                  (nias: the interstitial 2d sites as a third sublattice) when their number asks for them
 !>   [[species]]    symbol, z, nval, konfig = [ns, np, nd, nf] (valence principal quantum numbers), occupations = [n_s, n_d]
-!>                  (neutral-atom start), spin_sign = 1 | -1 (sign of this species' start polarisation); z = 0 with nval = 0 is
+!>                  (neutral-atom start), spin_sign = 1 | -1 | 0 (sign of this species' start polarisation; 0 unpolarised); z = 0 with nval = 0 is
 !>                  an empty sphere or the vacancy of a partly filled site (konfig [1, 2, 3, 4]: no core; occupations [0, 0]),
 !>                  hubbard_u, hubbard_j (eV; +U on the d shell with U_eff = U - J, asr_hubbard), hubbard_l (2 only)
 !>   [[sublattice]] name, positions = [[x, y, z], ...] (fractional coordinates of the decoration cell), species = ["A", ...],
@@ -247,6 +247,7 @@ contains
         inp%species(i)%konfig = [1, 2, 3, 4]; inp%species(i)%occ_s = 0.0_dp; inp%species(i)%occ_d = 0.0_dp
       end if
       call get_value(sp, 'spin_sign', x, 1.0_dp); inp%species(i)%spin_sign = sign(1.0_dp, x)
+      if (x == 0.0_dp) inp%species(i)%spin_sign = 0.0_dp            ! 0: this species starts unpolarised
       nullify (ka)
       call get_value(sp, 'konfig', ka, requested=.false.)
       if (associated(ka)) then
@@ -455,7 +456,7 @@ contains
     call section(table, 'scf', child)
     call check_keys(child, ['spin           ', 'xc             ', 'sim_beta       ', 'mixing         ', 'tolerance      ', &
                             'max_iterations ', 'zeta0          ', 'relativistic   ', 'start_potential', 'save_potential ', &
-                            'mixing_restart '], '[scf]', msg)
+                            'mixing_restart ', 'mix_metric     ', 'step_limit     ', 'converge_enu   '], '[scf]', msg)
     if (len(msg) > 0) return
     if (kspace .and. (child%has_key('sim_beta') .or. child%has_key('start_potential') .or. child%has_key('save_potential') &
                       .or. child%has_key('mixing_restart'))) then
@@ -476,7 +477,13 @@ contains
     call get_value(child, 'tolerance', inp%ci%tol, merge(1.0e-6_dp, 1.0e-5_dp, kspace))
     call get_value(child, 'max_iterations', inp%ci%maxit, merge(100, 60, kspace))
     call get_value(child, 'zeta0', inp%ci%zeta0, merge(0.4_dp, 0.1_dp, kspace))
+    if (abs(inp%ci%zeta0) > 1.0_dp) then; msg = '[scf] zeta0 (start spin polarisation of the valence) must be in [-1, 1]'; return; end if
     call get_value(child, 'relativistic', inp%ci%relativistic, .true.)
+    call get_value(child, 'mix_metric', xcs, 'radial'); inp%ci%mix_metric = xcs
+    if (xcs /= 'radial' .and. xcs /= 'valence') then; msg = '[scf] mix_metric must be "radial" or "valence"'; return; end if
+    call get_value(child, 'step_limit', xcs, 'point'); inp%ci%step_limit = xcs
+    if (xcs /= 'point' .and. xcs /= 'norm') then; msg = '[scf] step_limit must be "point" or "norm"'; return; end if
+    call get_value(child, 'converge_enu', inp%ci%converge_enu, .false.)
     call get_value(child, 'start_potential', xcs, ''); inp%ci%pot_in = xcs
     call get_value(child, 'save_potential', xcs, ''); inp%ci%pot_out = xcs
 
@@ -631,6 +638,7 @@ contains
       inp%li%alat_angstrom = alat; inp%li%xc = trim(inp%ci%xc); inp%li%spin = inp%ci%nspin
       inp%li%mixing = inp%ci%beta; inp%li%tolerance = inp%ci%tol; inp%li%maxit = inp%ci%maxit; inp%li%zeta0 = inp%ci%zeta0
       inp%li%relativistic = inp%ci%relativistic
+      inp%li%mix_metric = inp%ci%mix_metric; inp%li%step_limit = inp%ci%step_limit; inp%li%converge_enu = inp%ci%converge_enu
       inp%li%emin = inp%emin; inp%li%emax = inp%emax; inp%li%npoints = inp%npoints; inp%li%dos_smear = inp%eta
       if (abs(ratio - 1.0_dp) > 1.0e-12_dp .and. (allocated(inp%ci%srad) .or. allocated(inp%li%site_rad))) then
         msg = '[kspace] sphere_ratio and radius exclude each other: give radius on every [[sublattice]] instead'; return
@@ -1436,6 +1444,7 @@ contains
     rep%dvmax = 0.15_dp
     rep%denumax = 0.08_dp
     rep%tol = inp%ci%tol
+    rep%mix_metric = inp%ci%mix_metric; rep%step_limit = inp%ci%step_limit; rep%converge_enu = inp%ci%converge_enu
 
     ! Structure
     rep%lattice = trim(inp%ci%lattice)
