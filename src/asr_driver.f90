@@ -476,6 +476,7 @@ contains
     call get_value(child, 'tolerance', inp%ci%tol, merge(1.0e-6_dp, 1.0e-5_dp, kspace))
     call get_value(child, 'max_iterations', inp%ci%maxit, merge(100, 60, kspace))
     call get_value(child, 'zeta0', inp%ci%zeta0, merge(0.4_dp, 0.1_dp, kspace))
+    if (abs(inp%ci%zeta0) > 1.0_dp) then; msg = '[scf] zeta0 (start spin polarisation of the valence) must be in [-1, 1]'; return; end if
     call get_value(child, 'relativistic', inp%ci%relativistic, .true.)
     call get_value(child, 'start_potential', xcs, ''); inp%ci%pot_in = xcs
     call get_value(child, 'save_potential', xcs, ''); inp%ci%pot_out = xcs

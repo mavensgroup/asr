@@ -557,13 +557,12 @@ contains
     end if
     block
       logical :: iscore(size(inp%cls(ic)%atom_shells))
-      iscore = .false.
-      if (allocated(inp%cls(ic)%core)) then
-        do ish = 1, size(iscore)
-          iscore(ish) = any(inp%cls(ic)%core(:)%n == inp%cls(ic)%atom_shells(ish)%n .and. &
-                            inp%cls(ic)%core(:)%l == inp%cls(ic)%atom_shells(ish)%l)
-        end do
-      end if
+      ! the core list is required (the SCF needs it too); an explicit empty list means no core
+      if (.not. allocated(inp%cls(ic)%core)) error stop 'atomic_start: the class has no core shell list (allocate it, size 0 for none)'
+      do ish = 1, size(iscore)
+        iscore(ish) = any(inp%cls(ic)%core(:)%n == inp%cls(ic)%atom_shells(ish)%n .and. &
+                          inp%cls(ic)%core(:)%l == inp%cls(ic)%atom_shells(ish)%l)
+      end do
       call solve_atom(inp%cls(ic)%z, inp%cls(ic)%atom_shells, inp%xc, 30.0_dp, 0.01_dp, inp%relativistic, at, core=iscore)
     end block
     allocate (rho(n), rhc(n), e0(n), v0(n), eu(n), vu(n), vd(n))
@@ -573,7 +572,7 @@ contains
       usm(2:) = at%v(2:) + 2.0_dp * inp%cls(ic)%z / at%mesh%r(2:); usm(1) = usm(2)
       do k = 2, n
         v(k, 1) = interp_cubic(at%mesh%r, usm, m%r(k)) - 2.0_dp * inp%cls(ic)%z / m%r(k)
-        rho(k) = interp_cubic(at%mesh%r, at%rho, m%r(k))
+        rho(k) = max(0.0_dp, interp_cubic(at%mesh%r, at%rho, m%r(k)))     ! 0 <= rho_core <= rho also where the cubic undershoots
         rhc(k) = min(rho(k), max(0.0_dp, interp_cubic(at%mesh%r, at%rhoc, m%r(k))))
       end do
     end block

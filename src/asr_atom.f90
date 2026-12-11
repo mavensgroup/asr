@@ -84,6 +84,9 @@ contains
     integer :: it, nit, is, n, isph, i, nod
     real(dp) :: tl
 
+    if (present(core)) then
+      if (size(core) /= size(shells)) error stop 'solve_atom: the core mask needs one entry per shell'
+    end if
     nit = 200; if (present(maxit)) nit = maxit
     tl = 1.0e-9_dp; if (present(tol)) tl = tol
     beta = 0.3_dp; if (present(mix)) beta = mix

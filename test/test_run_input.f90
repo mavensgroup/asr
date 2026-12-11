@@ -43,6 +43,9 @@ program test_run_input
   call put(bccfe//'[asr]'//nl//'levls = 3'//nl)
   call read_run_input(f, inp, msg)
   call check(index(msg, 'unknown key') > 0, 'typo in [asr] rejected')
+  call put(bccfe//'[scf]'//nl//'zeta0 = 1.5'//nl)
+  call read_run_input(f, inp, msg)
+  call check(index(msg, 'zeta0') > 0, '[scf] zeta0 outside [-1, 1] rejected')
   ! [spectral]
   call put(bccfe//'[spectral]'//nl//'kpath = [[0, 0, 0], [1, 0, 0]]'//nl//'labels = ["G", "H"]'//nl//'npoints = 11'//nl)
   call read_run_input(f, inp, msg)
