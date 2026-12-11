@@ -1,7 +1,8 @@
 !> Gate C of notes/DESIGN_structures.md: the class SCF on the site cluster of the structure (asr_crystal_graph) reproduces the
 !> class SCF of the periodic half-lattice box (asr_lattices) where that box does not wrap around.  At levels 2 the closure reaches
 !> 4 bonds (at most 4 alat with the default cluster_radius 1.2), so a box of 10 cubes holds every reachable site once.  The
-!> reference numbers below come from the box code (commit 3353591, supercell = 10).  Small settings, two SCF iterations from
+!> reference numbers below come from the box code (commit 93014fd, supercell = 10; the two spin cases with the valence-only
+!> spin split of the start of commit 04ca907 applied there).  Small settings, two SCF iterations from
 !> free atoms; the numbers are not converged.  Cases: bcc FeCo (spin), L2_1 Co2Fe0.4Cr0.6Al (period 2, three sublattices,
 !> partial disorder, spin), fcc FeNiCr with first-shell SRO, B2-type CuZn on two sublattices through route ed3.
 !> Checked: the augmented-space node count of every sublattice (exact), E_F, the total energy, every component moment and net
@@ -58,11 +59,11 @@ program test_cluster_scf
   prt = .false.
   if (command_argument_count() >= 1) then; call get_command_argument(1, arg); prt = trim(arg) == 'REF=print'; end if
   print '(a)', 'test_cluster_scf'
-  call run_case('bcc FeCo', feco, [652], -3.6974052776241245e-01_dp, -2.6382141589607245e+03_dp, &
-                [2.2615112086433653e+00_dp, 1.6990970325126857e+00_dp], [6.5606624146262504e-02_dp, -9.8410304179537889e-02_dp])
-  call run_case('L2_1 Co2Fe0.4Cr0.6Al', heusler, [348, 229, 182], -3.7009722269919343e-01_dp, -2.0812638865115482e+03_dp, &
-                [1.0423340363627753e+00_dp, -6.0680807970516101e-02_dp, 2.4235386093174869e+00_dp, 1.9663162734337110e+00_dp], &
-                [5.2878261797863502e-01_dp, -1.0034240898547910e+00_dp, -3.0830477613642060e-01_dp, 1.1530036484840522e-01_dp])
+  call run_case('bcc FeCo', feco, [652], -4.1953525602664410e-01_dp, -2.6381313680373714e+03_dp, &
+                [1.5146703919379199e+00_dp, 1.3675387386595645e+00_dp], [2.7145833942528341e-01_dp, -4.0718787203585904e-01_dp])
+  call run_case('L2_1 Co2Fe0.4Cr0.6Al', heusler, [348, 229, 182], -3.7917145697953358e-01_dp, -2.0809281221802771e+03_dp, &
+                [3.4689605138663859e-01_dp, 6.5218358352032435e-03_dp, 1.2404491687778703e+00_dp, 3.1045296215428753e-01_dp], &
+                [8.9662380868886160e-01_dp, -1.0022789145758821e+00_dp, 1.4237865318790810e-01_dp, -1.4132011965382354e+00_dp])
   call run_case('fcc FeNiCr SRO', fenicr, [2143], -3.7769246264264722e-01_dp, -2.5222479263826299e+03_dp, &
                 [0.0_dp, 0.0_dp, 0.0_dp], &
                 [9.8330939188631561e-02_dp, 6.7214038138793342e-01_dp, -7.9499105916784174e-01_dp])
