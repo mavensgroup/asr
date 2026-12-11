@@ -524,6 +524,11 @@ contains
 
   !> Free-atom (all electrons) potential interpolated onto the class sphere mesh; spin-split with zeta0;
   !> E_nu from the atomic valence eigenvalues.
+  !> The spin split polarises the valence density only: rho_up,down = rho_core / 2 + (1 +- s zeta0) rho_val / 2 (s = spin_sign;
+  !> the core shells are those of the class, inp%cls(ic)%core).  The self-consistent core is unpolarised to within its small
+  !> exchange polarisation, so a polarised core puts a spin splitting into the start that is not in the solution.  Near a heavy
+  !> nucleus it is large: zeta0 = 0.3 on the whole density of Te gave -25 Ry at the nucleus, which the step limit of 0.15 Ry per
+  !> point and iteration removed in about 80 iterations (the slow SCF tail of NiAs compounds).  zeta0 = 0, one spin: unchanged.
   !> Without free-atom shells the start is the screened nucleus -2Z/r exp(-r Z^(1/3) / 2) - 0.5 Ry, with E_nu = -0.4 Ry.  An empty
   !> sphere (z = 0) has an empty shell list: it has no electrons of its own and no free atom.  Its start is the constant -0.5 Ry,
   !> without spin splitting.  The neighbours fill the sphere in the first iteration.
@@ -535,7 +540,7 @@ contains
     type(xc_lda_t), intent(in) :: xf
     real(dp), intent(out) :: v(:, :), enu(0:, :)
     type(atom_result_t) :: at
-    real(dp), allocatable :: rho(:), e0(:), v0(:), eu(:), vu(:), vd(:)
+    real(dp), allocatable :: rho(:), rhc(:), e0(:), v0(:), eu(:), vu(:), vd(:)
     integer :: k, n, ish, s
     logical :: no_atom
     n = m%n
@@ -550,8 +555,18 @@ contains
       if (size(v, 2) >= 2) v(:, 2) = v(:, 1)
       return
     end if
-    call solve_atom(inp%cls(ic)%z, inp%cls(ic)%atom_shells, inp%xc, 30.0_dp, 0.01_dp, inp%relativistic, at)
-    allocate (rho(n), e0(n), v0(n), eu(n), vu(n), vd(n))
+    block
+      logical :: iscore(size(inp%cls(ic)%atom_shells))
+      iscore = .false.
+      if (allocated(inp%cls(ic)%core)) then
+        do ish = 1, size(iscore)
+          iscore(ish) = any(inp%cls(ic)%core(:)%n == inp%cls(ic)%atom_shells(ish)%n .and. &
+                            inp%cls(ic)%core(:)%l == inp%cls(ic)%atom_shells(ish)%l)
+        end do
+      end if
+      call solve_atom(inp%cls(ic)%z, inp%cls(ic)%atom_shells, inp%xc, 30.0_dp, 0.01_dp, inp%relativistic, at, core=iscore)
+    end block
+    allocate (rho(n), rhc(n), e0(n), v0(n), eu(n), vu(n), vd(n))
     block
       real(dp), allocatable :: usm(:)
       allocate (usm(at%mesh%n))
@@ -559,13 +574,14 @@ contains
       do k = 2, n
         v(k, 1) = interp_cubic(at%mesh%r, usm, m%r(k)) - 2.0_dp * inp%cls(ic)%z / m%r(k)
         rho(k) = interp_cubic(at%mesh%r, at%rho, m%r(k))
+        rhc(k) = min(rho(k), max(0.0_dp, interp_cubic(at%mesh%r, at%rhoc, m%r(k))))
       end do
     end block
-    v(1, 1) = v(2, 1); rho(1) = rho(2)
+    v(1, 1) = v(2, 1); rho(1) = rho(2); rhc(1) = rhc(2)
     if (nsp == 2 .and. size(v, 2) >= 2) then
       call xc_eval(xf, rho, e0, v0, m%r)
-      call xc_eval_pol(xf, 0.5_dp * (1.0_dp + inp%cls(ic)%spin_sign * inp%zeta0) * rho, &
-                       0.5_dp * (1.0_dp - inp%cls(ic)%spin_sign * inp%zeta0) * rho, eu, vu, vd, m%r)
+      call xc_eval_pol(xf, 0.5_dp * rhc + 0.5_dp * (1.0_dp + inp%cls(ic)%spin_sign * inp%zeta0) * (rho - rhc), &
+                       0.5_dp * rhc + 0.5_dp * (1.0_dp - inp%cls(ic)%spin_sign * inp%zeta0) * (rho - rhc), eu, vu, vd, m%r)
       v(:, 2) = v(:, 1) - v0 + vd
       v(:, 1) = v(:, 1) - v0 + vu
     else if (size(v, 2) >= 2) then
