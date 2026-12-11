@@ -160,7 +160,8 @@ D_T(\mu) = \int \Big(-\frac{\partial f}{\partial E}\Big) n(E)\,dE
 on its own contour (`contour_nodes_fermi_dos`). The function \(-\partial f/\partial E\) decays on both
 sides. So the path is one line at the height of the Fermi contour, plus the Matsubara points.
 These are double poles of \(-\partial f/\partial z\) with residue \(-kT\,G'(z_n)\). A central difference
-gives \(G'(z_n)\). The chains run at full depth for this step. \(D_T\) differs from \(D\) by order
+gives \(G'(z_n)\). The chains run at full depth for this step. With `chain_tol` on route `ed3` they stop
+by their own share of \(E_0\) instead ([Energy dependence](energy_dependent.html)). \(D_T\) differs from \(D\) by order
 \(T^2\). So \(E_0 = E(T) - \tfrac{\pi^2}{6}(kT)^2 D_T\) is correct to order \(T^4\). The remainder at a fixed
 electron count is
 

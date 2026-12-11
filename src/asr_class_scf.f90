@@ -1445,13 +1445,14 @@ contains
     !> G + 2 o hG + p hGh, and gb(.., 0:3) gets the blocks of ed3_blocks.  With MPI each rank computes its share of the chain
     !> tasks (chain_worker) and holds zeros elsewhere; one sum over the ranks then gives every rank the full arrays.  Each entry
     !> has one non-zero term, so the sum is exact and the same on every rank in any reduction order.
-    subroutine chain_greens(zs, gz, gb, tbk, wq, efv)
+    subroutine chain_greens(zs, gz, gb, tbk, wq, efv, qonly)
       complex(dp), intent(in) :: zs(:)
       complex(dp), intent(out) :: gz(:, :, :, :)
       complex(dp), intent(out), optional :: gb(:, :, :, :, 0:)
       integer, intent(in), optional :: tbk           !! timer bucket (asr_runstats); default tb_chains
       complex(dp), intent(in), optional :: wq(:)     !! ed3 window rule: contour weights of zs(1:size(wq)) (later nodes have none)
       real(dp), intent(in), optional :: efv          !! ed3 window rule: E_F of the contour
+      logical, intent(in), optional :: qonly         !! ed3 window rule: the nodes enter a sum of sphere charges only (no energy share)
       type(class_alloy_t), allocatable :: ms(:, :)
       type(edn_t), allocatable :: es(:, :)
       type(ed3_t), allocatable :: e3(:, :)
@@ -1514,7 +1515,7 @@ contains
       chain_vec_par = nin > 1                                 ! the element-wise chain loops: parallel only inside a team
       !$omp parallel num_threads(nout)
       !$ if (nin > 1) call omp_set_num_threads(nin)
-      call chain_worker(zs, ms, es, e3, nbe, gz, gb, wq, efv)
+      call chain_worker(zs, ms, es, e3, nbe, gz, gb, wq, efv, qonly)
       !$omp end parallel
       chain_vec_par = .true.
       !$ if (nin > 1) call omp_set_max_active_levels(lvl)
@@ -1553,10 +1554,11 @@ contains
 
     !> one thread's share of the chains (called inside the parallel region; locals are private): a private copy of the class
     !> operator per sublattice with its own work space, re-parametrised / re-frozen / re-started only when the chain needs it
-    subroutine chain_worker(zs, ms, es, e3, nbe, gz, gb, wq, efv)
+    subroutine chain_worker(zs, ms, es, e3, nbe, gz, gb, wq, efv, qonly)
       complex(dp), intent(in) :: zs(:)
       complex(dp), intent(in), optional :: wq(:)
       real(dp), intent(in), optional :: efv
+      logical, intent(in), optional :: qonly
       type(class_alloy_t), intent(in) :: ms(:, :)
       type(edn_t), intent(in) :: es(:, :)
       type(ed3_t), intent(in) :: e3(:, :)
@@ -1568,7 +1570,7 @@ contains
       type(ed3_work_t), allocatable :: lw3(:)
       type(blk_work_t), allocatable :: lbw(:)
       logical :: newstart(ncls)
-      complex(dp) :: bk(0:3), sw(3)
+      complex(dp) :: bk(0:3), sw(4), ew
       complex(dp), allocatable :: bkb(:, :), swb(:, :)
       logical :: wrule, wnode
       integer :: cur(3, ncls), t, nz, j, o, gg, pp_, kp, ks, nbk, jb, j1, j2, iv, ntg, rk, nr
@@ -1577,9 +1579,13 @@ contains
       ntg = merge(nz, nbk, nbe == 0)                          ! tasks per (start orbital, component, spin)
       rk = par_rank(); nr = par_size()
       allocate (lop(ncls), lwk(ncls), lw3(ncls), lbw(ncls)); cur = -1; newstart = .true.
-      if (nbe > 0) allocate (bkb(0:3, nbe), swb(3, nbe))
+      if (nbe > 0) allocate (bkb(0:3, nbe), swb(4, nbe))
       wrule = .false.
       if (present(wq) .and. present(efv)) wrule = ed3 .and. ed3_chain_tol > 0.0_dp
+      ew = (1.0_dp, 0.0_dp)                                   ! weight of the energy share: 0 for charge-only nodes
+      if (present(qonly)) then
+        if (qonly) ew = (0.0_dp, 0.0_dp)
+      end if
       !$omp do schedule(dynamic)
       do t = 1, ntg * nomax * ncomp * nsp
         ! MPI: this rank's share, cyclic in t; the shift by the group index rotates the energies over the ranks, so that no
@@ -1627,10 +1633,10 @@ contains
             wnode = .false.
             if (wrule) wnode = j1 <= size(wq)              ! nested: wq may be absent, and .and. need not short-circuit
             if (wnode) then
-              ! window rule weight (W w_j, E_nu - E_F, p^gamma); W = spin factor x component weight x orbital weight, as in
-              ! the band energy and the charges
+              ! window rule weight (W w_j, E_nu - E_F, p^gamma, e); W = spin factor x component weight x orbital weight, as
+              ! in the band energy and the charges
               sw = [fs * w(pp_) * worbk(o, kp) * wq(j1), cmplx(e3(pp_, gg)%enu(iv, pp_) - efv, 0.0_dp, dp), &
-                    cmplx(e3(pp_, gg)%p(iv, pp_) - e3(pp_, gg)%o(iv, pp_)**2, 0.0_dp, dp)]
+                    cmplx(e3(pp_, gg)%p(iv, pp_) - e3(pp_, gg)%o(iv, pp_)**2, 0.0_dp, dp), ew]
               call ed3_blocks(lop(kp), lw3(kp), e3(pp_, gg), zs(j1), iv, nlev, bk, sw)
             else
               call ed3_blocks(lop(kp), lw3(kp), e3(pp_, gg), zs(j1), iv, nlev, bk)
@@ -1642,9 +1648,9 @@ contains
               do j = j1, j2
                 if (j <= size(wq)) then
                   swb(:, j - j1 + 1) = [fs * w(pp_) * worbk(o, kp) * wq(j), cmplx(e3(pp_, gg)%enu(iv, pp_) - efv, 0.0_dp, dp), &
-                                        cmplx(e3(pp_, gg)%p(iv, pp_) - e3(pp_, gg)%o(iv, pp_)**2, 0.0_dp, dp)]
+                                        cmplx(e3(pp_, gg)%p(iv, pp_) - e3(pp_, gg)%o(iv, pp_)**2, 0.0_dp, dp), ew]
                 else                                    ! no weight (DOS probe): a window that never closes keeps the cap
-                  swb(:, j - j1 + 1) = [(1.0e30_dp, 0.0_dp), (1.0_dp, 0.0_dp), (1.0_dp, 0.0_dp)]
+                  swb(:, j - j1 + 1) = [(1.0e30_dp, 0.0_dp), (1.0_dp, 0.0_dp), (1.0_dp, 0.0_dp), (1.0_dp, 0.0_dp)]
                 end if
               end do
               call ed3_blocks_blk(lop(kp), lw3(kp), lbw(kp), e3(pp_, gg), zs(j1:j2), iv, nlev, bkb(:, 1:j2 - j1 + 1), &
@@ -2071,7 +2077,11 @@ contains
 
     !> dt = D_T(efv) = int (-df/dE) n(E) dE per site, all spins (states/Ry), at the current parameters: the DOS of the channel
     !> charges (gz) on the contour of asr_contour::contour_nodes_fermi_dos.  The chains run at full depth: the central difference
-    !> at the Matsubara points needs G free of the jumps that the adaptive depth makes.  Cost: 48 + 2 npole energies, once.
+    !> at the Matsubara points needs G free of the jumps that the relative depth test (depth_tol) makes.  Cost: 48 + 2 npole
+    !> energies, once.  With the ed3 window rule (chain_tol > 0) each chain stops by its own share of E_0 = E - (pi^2/6) (kT)^2 D_T
+    !> instead: weight (pi^2/6) (kT)^2 W w_j on the sphere charge, no energy share (qonly).  The bound is absolute, so a
+    !> Matsubara pair z_n +- d (weights +-i pi kT / d) changes E_0 by at most the sum of its two shares: the 1/d of the
+    !> difference is already in the weights, and the pair needs no common depth.
     subroutine dos_thermal(efv, dt)
       real(dp), intent(in) :: efv
       real(dp), intent(out) :: dt
@@ -2085,7 +2095,11 @@ contains
       call contour_nodes_fermi_dos(efv, inp%fermi_kt, npl, nline, zq, wq)
       ed_ef_ref = efv
       dtol = ed_depth_tol; ed_depth_tol = 0.0_dp
-      call chain_greens(zq, gz, tbk=tb_thermal)
+      if (ed3 .and. ed3_chain_tol > 0.0_dp) then
+        call chain_greens(zq, gz, tbk=tb_thermal, wq=pi**2 / 6.0_dp * inp%fermi_kt**2 * wq, efv=efv, qonly=.true.)
+      else
+        call chain_greens(zq, gz, tbk=tb_thermal)
+      end if
       ed_depth_tol = dtol
       dt = 0.0_dp
       do gg = 1, nsp; do pp_ = 1, ncomp; do o = 1, norb(pcl(pp_)); do j = 1, nn

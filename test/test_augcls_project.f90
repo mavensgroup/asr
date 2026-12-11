@@ -276,12 +276,12 @@ program test_augcls_project
   ! sw1 [q1 + d (q0 + p q2)] and sw1 (q0 + p q2), against the dense solve; the chains must stop before the cap; the rule off
   ! (chain_tol = 0) with weights given must return the same bits as without them; block chains follow the same rule.
   block
-    complex(dp) :: sw(3), bk0(0:3), bkw(0:3), bkx(0:3, 2), swb(3, 2), qd(3), zw(2)
+    complex(dp) :: sw(4), bk0(0:3), bkw(0:3), bkx(0:3, 2), swb(4, 2), qd(3), zw(2)
     real(dp) :: tol, ee, eq, eeb, eqb, dmean
     integer :: k
     tol = 1.0e-6_dp
     zw = [cmplx(0.15_dp, 0.003_dp, dp), cmplx(0.16_dp, 0.003_dp, dp)]
-    sw = [(0.3_dp, 0.1_dp), (0.08_dp, 0.0_dp), (0.05_dp, 0.0_dp)]
+    sw = [(0.3_dp, 0.1_dp), (0.08_dp, 0.0_dp), (0.05_dp, 0.0_dp), (1.0_dp, 0.0_dp)]
     call ed3_setup(mdl, pp, alpha, 1, e3)
     call augcls_set_params(op, mdl); call augcls_freeze_site(op, 1, 1)
     call augcls_set_params(opu, mdl); call augcls_freeze_site(opu, 1, 1)
@@ -326,6 +326,34 @@ program test_augcls_project
     end do
     print '(a,2es10.2,a,i0)', '  window rule, block chains: share errors ', eeb, eqb, ';  stopped in total ', ed3_nwin
     call check(eeb <= tol .and. eqb <= tol .and. ed3_nwin == 8, 'window rule, block chains: shares within chain_tol, every member stops')
+    ! charge only (e = 0, the thermal DOS): the charge share stays within chain_tol, and no chain runs longer than with the
+    ! energy share as well
+    block
+      real(dp) :: eqc, eqcb, dum, dq
+      integer(8) :: n0, l0
+      eqc = 0.0_dp; eqcb = 0.0_dp; dum = 0.0_dp
+      sw(4) = (0.0_dp, 0.0_dp); swb(4, :) = (0.0_dp, 0.0_dp)
+      n0 = ed_nchain; l0 = ed_nlev
+      do k = 1, 2
+        call ed3_coefs(e3, zw(k), et, uu, qt)
+        do i = 1, ndu
+          ev = (0.0_dp, 0.0_dp); ev(i) = (1.0_dp, 0.0_dp)
+          call ed3_kmul(opu, w3u, et, uu, qt, ev, col); km(:, i) = col
+        end do
+        rhs(:, 1) = w3u%av; rhs(:, 2) = w3u%vv
+        call zgesv(ndu, 2, km, ndu, ipiv, rhs, ndu, info)
+        qd = [sum(w3u%av * rhs(:, 1)), 0.5_dp * (sum(w3u%vv * rhs(:, 1)) + sum(w3u%av * rhs(:, 2))), sum(w3u%vv * rhs(:, 2))]
+        call ed3_blocks(op, w3, e3, zw(k), iv, nlev, bkw, sw)
+        call shares(bkw, qd, dum, eqc)
+        call ed3_blocks_blk(op, w3, bw, e3, zw, iv, nlev, bkx, swb)
+        call shares(bkx(:, k), qd, dum, eqcb)
+      end do
+      dq = real(ed_nlev - l0, dp) / real(ed_nchain - n0, dp)
+      print '(a,2es10.2,a,f6.1,a,f6.1)', '  window rule, charge only: charge share errors (single, block) ', eqc, eqcb, &
+        ';  mean depth ', dq, ', with the energy share ', dmean
+      call check(eqc <= tol .and. eqcb <= tol, 'window rule, charge only: the charge share lies within chain_tol of the dense solve')
+      call check(dq <= dmean, 'window rule, charge only: no deeper than with the energy share')
+    end block
     ed3_chain_tol = 0.0_dp
   end block
   call report()

@@ -223,7 +223,14 @@ from \(|a\rangle\) carries \(q_0\) and half of \(q_1\). The chain from \(|v\rang
 \(q_2\) and the other half. Every 4 steps from step 8 the code forms the Galerkin values (an
 \(O(m)\) tridiagonal solve). A chain stops at the first depth \(m\ge24\) where both shares
 stayed within `chain_tol`/2 over the last 16 steps. The value returned is the tail value at that
-depth. `recursion_steps` is the cap. The DOS probe and the thermal DOS keep the fixed depth.
+depth. `recursion_steps` is the cap. The DOS probe keeps the fixed depth.
+
+The thermal DOS \(D_T\) enters only the energy at \(T=0\), through
+\(E_0=E-\tfrac{\pi^2}{6}(kT)^2D_T\) ([Recursion](recursion.html)). Its chains follow the charge
+share alone, with the weight \(\tfrac{\pi^2}{6}(kT)^2\,W w_j\). So each chain changes \(E_0\) by at
+most `chain_tol`/2. A Matsubara point enters as a pair \(z_n\pm d\) with the weights
+\(\pm i\pi kT/d\). The large factor \(1/d\) sits in the weights. So the pair changes \(E_0\) by at most
+the sum of its two shares. The two chains of a pair need no common depth.
 
 A rigorous bound exists too: \(|q-q_m|\le\lVert r_m\rVert^2/(\eta\lambda_\text{min}(O'))\). It
 holds, but in tests it overestimates the error by about four orders of magnitude. So it does

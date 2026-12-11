@@ -106,6 +106,12 @@ contains
     call check(r1%depth_mean < r0%depth_mean, 'window rule: the SCF runs through and the chains stop before the cap on average')
     call check(abs(r1%ef - r0%ef) < 1.0e-4_dp .and. abs(r1%etot - r0%etot) < 1.0e-4_dp .and. dq < 1.0e-4_dp, &
                'window rule: E_F, energy and net charges within 1e-4 of the fixed depth')
+    ! thermal DOS: the window rule (charge only, weight (pi^2/6) (kT)^2 w_j) against full depth
+    ! (48 steps at kT = 4 mRy: the Matsubara chains reach the cap in both runs, so the depth flag t0_ok is not tested here)
+    print '(a,2f10.5,a,2es10.2,a,2es10.2)', '  thermal DOS D_T (window, fixed) ', r1%dos_thermal, r0%dos_thermal, &
+      ';  E_0 - E ', r1%etot_t0 - r1%etot, r0%etot_t0 - r0%etot, ';  E_0 depth uncertainty ', r1%etot_t0_err, r0%etot_t0_err
+    call check(abs((r1%etot_t0 - r1%etot) - (r0%etot_t0 - r0%etot)) < 1.0e-6_dp .and. r1%etot_t0_err <= 1.5_dp * r0%etot_t0_err, &
+               'window rule: the Sommerfeld term of E_0 within 1e-6 of the full-depth thermal DOS, depth uncertainty not larger')
   end subroutine run_window
 
   subroutine run_nias_pipeline()
