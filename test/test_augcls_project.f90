@@ -11,7 +11,8 @@
 !>  (X) the exact reference of ed3_blocks (ed_tail = 'exact', a GMRES solve on the reduced operator) equals the dense solve;
 !>  (M) q0, q1, q2 do not depend on the metric of the chains (ed3_metric central, sublattice, gamma);
 !>  (D) the chain dump leaves the returned blocks unchanged; O' = dK'/dE is positive definite;
-!>  (W) the window stopping rule (ed3_chain_tol): node shares within the tolerance of the dense solve, chains stop early, off = same bits.
+!>  (W) the window stopping rule (ed3_chain_tol): node shares within the tolerance of the dense solve, chains stop early, off = same bits;
+!>  (S) with SRO the first-shell class repeats the species of its sublattice: the metric scale stays that of the sublattice.
 program test_augcls_project
   use asr_kinds, only: dp
   use asr_augspace, only: graph_t
@@ -355,6 +356,37 @@ program test_augcls_project
       call check(dq <= dmean, 'window rule, charge only: no deeper than with the energy share')
     end block
     ed3_chain_tol = 0.0_dp
+  end block
+  ! ---- (S) metric scale with SRO: the first-shell class repeats the species of its sublattice with conditional concentrations.
+  ! Every species keeps the scale of its sublattice (marginal concentrations), the same as without the shell class.
+  block
+    type(class_alloy_t) :: ms, m1
+    type(ed3_t) :: es, e1
+    character(len=16), parameter :: mets(2) = [character(len=16) :: 'sublattice', 'gamma']
+    real(dp) :: dmax, dsp
+    integer :: im, s
+    m1%nl = 9; m1%nsp = 2; m1%ncls = 1
+    allocate (m1%nsc(1), m1%spc(2, 1), m1%conc(2, 1))
+    m1%nsc = 2; m1%spc(:, 1) = [1, 2]; m1%conc(:, 1) = [0.8_dp, 0.2_dp]
+    ms%nl = 9; ms%nsp = 2; ms%ncls = 2
+    allocate (ms%nsc(2), ms%spc(2, 2), ms%conc(2, 2))
+    ms%nsc = 2; ms%spc(:, 1) = [1, 2]; ms%spc(:, 2) = [1, 2]
+    ms%conc(:, 1) = [0.8_dp, 0.2_dp]; ms%conc(:, 2) = [0.56_dp, 0.44_dp]
+    do im = 1, 2
+      ed3_metric = mets(im)
+      call ed3_setup(m1, pp, alpha, 1, e1)
+      call ed3_setup(ms, pp, alpha, 1, es)
+      dmax = 0.0_dp; dsp = 0.0_dp
+      do s = 1, 2
+        do i = 1, 9
+          dmax = max(dmax, abs(ed3_scale(es, i, s) - ed3_scale(e1, i, s)))
+          dsp = max(dsp, abs(ed3_scale(es, i, s) - ed3_scale(es, i, 1)))
+        end do
+      end do
+      call check_close(dmax, 0.0_dp, 0.0_dp, 'metric '//trim(mets(im))//' with an SRO shell class: the scale of the sublattice')
+      call check_close(dsp, 0.0_dp, 0.0_dp, 'metric '//trim(mets(im))//' with an SRO shell class: one scale for the species of a site')
+    end do
+    ed3_metric = 'central'
   end block
   call report()
 
