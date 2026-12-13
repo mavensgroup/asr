@@ -26,6 +26,7 @@
 !>                  sublattice), shell = 1, pairs = [["Fe", "Ni", alpha], ...] (one sublattice: unlike pairs, symmetric, diagonal
 !>                  derived; alpha > 0 = the pair avoids contact, 1 = never neighbours); see asr_sro
 !>   [scf]          spin, xc, mixing, tolerance, max_iterations, zeta0, relativistic; method = "asr" also: sim_beta,
+!>                  start ("endpoints": converged end members, default with a disordered sublattice | "atoms": free atoms),
 !>                  save_potential (written every iteration) / start_potential, mixing_restart (linear step after an Anderson
 !>                  restart; default = mixing; smaller for stiff charge-transfer maps)
 !>                  sim_beta (0 <= beta < lattice maximum, about 1.39 on bcc) fixes the hardness of the charge-excess screening
@@ -79,11 +80,11 @@ module asr_driver
   use asr_screening, only: screen_t, screen_structure, mode_f
   use asr_class_scf
   use asr_report
-  use asr_mpi, only: par_root, par_size
+  use asr_mpi, only: par_root, par_size, par_sum_i
   !$ use omp_lib, only: omp_get_max_threads
   implicit none
   private
-  public :: run_input_t, read_run_input, run_input, kspace_cell, class_species, rep_from_class_scf
+  public :: run_input_t, read_run_input, run_input, kspace_cell, class_species, rep_from_class_scf, join_endpoint_potentials
 
   type :: run_input_t
     character(len=:), allocatable :: name, method, dos_file, out_file, workdir, infile
@@ -94,9 +95,20 @@ module asr_driver
     type(lmto_species_t), allocatable :: species(:)
     character(len=16), allocatable :: subname(:)
     character(len=:), allocatable :: epi_file          !! [epi] file
+    !> [scf] start (method = "asr"): "endpoints" = start the alloy from the converged end members, one ordered SCF per species of
+    !> every disordered sublattice (endpoint_start); "atoms" = superposed free atoms; "file" = start_potential.  Default:
+    !> "endpoints" when a sublattice holds more than one species, else "atoms".
+    character(len=:), allocatable :: start
     real(dp) :: emin = -1.0_dp, emax = 1.0_dp, eta = 0.02_dp
     integer :: npoints = 801
   end type run_input_t
+
+  !> contents of one restart file (endpoint_start)
+  type :: pot_file_t
+    real(dp), allocatable :: z(:), r(:), enu(:, :, :), v(:, :, :), hubv(:, :)
+    integer, allocatable :: n(:)
+    logical :: hub = .false.
+  end type pot_file_t
 
   real(dp), parameter :: bohr_per_angstrom = 1.0_dp / 0.529177210903_dp
 
@@ -456,11 +468,11 @@ contains
     call section(table, 'scf', child)
     call check_keys(child, ['spin           ', 'xc             ', 'sim_beta       ', 'mixing         ', 'tolerance      ', &
                             'max_iterations ', 'zeta0          ', 'relativistic   ', 'start_potential', 'save_potential ', &
-                            'mixing_restart ', 'mix_metric     ', 'step_limit     ', 'converge_enu   '], '[scf]', msg)
+                            'mixing_restart ', 'mix_metric     ', 'step_limit     ', 'converge_enu   ', 'start          '], '[scf]', msg)
     if (len(msg) > 0) return
     if (kspace .and. (child%has_key('sim_beta') .or. child%has_key('start_potential') .or. child%has_key('save_potential') &
-                      .or. child%has_key('mixing_restart'))) then
-      msg = '[scf] sim_beta / start_potential / save_potential / mixing_restart are read with method = "asr" only'; return
+                      .or. child%has_key('mixing_restart') .or. child%has_key('start'))) then
+      msg = '[scf] sim_beta / start / start_potential / save_potential / mixing_restart are read with method = "asr" only'; return
     end if
     call get_value(child, 'spin', inp%ci%nspin, 1)
     call get_value(child, 'xc', xcs, 'vbh'); inp%ci%xc = xcs
@@ -485,6 +497,22 @@ contains
     if (xcs /= 'point' .and. xcs /= 'norm') then; msg = '[scf] step_limit must be "point" or "norm"'; return; end if
     call get_value(child, 'converge_enu', inp%ci%converge_enu, .false.)
     call get_value(child, 'start_potential', xcs, ''); inp%ci%pot_in = xcs
+    call get_value(child, 'start', xcs, '')
+    if (len(xcs) > 0 .and. xcs /= 'atoms' .and. xcs /= 'endpoints') then
+      msg = '[scf] start must be "atoms" or "endpoints" (or give start_potential)'; return
+    end if
+    if (len(xcs) > 0 .and. len_trim(inp%ci%pot_in) > 0) then
+      msg = '[scf] give either start or start_potential, not both'; return
+    end if
+    if (len_trim(inp%ci%pot_in) > 0) then
+      inp%start = 'file'
+    else if (len(xcs) > 0) then
+      inp%start = xcs
+    else if (.not. kspace .and. allocated(inp%ci%nsc)) then
+      inp%start = merge('endpoints', 'atoms    ', any(inp%ci%nsc > 1)); inp%start = trim(inp%start)
+    else
+      inp%start = 'atoms'
+    end if
     call get_value(child, 'save_potential', xcs, ''); inp%ci%pot_out = xcs
 
     if (kspace .and. table%has_key('asr')) then; msg = '[asr] is read with method = "asr" only'; return; end if
@@ -960,6 +988,168 @@ contains
     end do
   end subroutine class_species
 
+  !> Start of a disordered run from its end members ([scf] start = "endpoints").  For every species s of every disordered
+  !> sublattice kappa one ordered SCF runs on the same structure, lattice constant and spheres: kappa holds s alone, every other
+  !> disordered sublattice holds its majority species, ordered sublattices are unchanged.  Short-range order, pair interactions,
+  !> spectral function and DOS are off; tolerance max(tolerance, 1e-4).  The start potential of component (kappa, s) is the
+  !> converged potential of kappa in its end-member run, with its E_nu and +U shift.  A component of an ordered sublattice gets
+  !> the mean over the end-member runs, weighted by the concentration of the species each run puts in place.  The joined
+  !> file (start_endpoints.pot, next to the input) becomes start_potential; the end-member potentials stay as
+  !> start_<sublattice>_<species>.pot.  Free atoms remain the start of each end-member run.
+  subroutine endpoint_start(inp)
+    type(run_input_t), intent(inout) :: inp
+    type(class_scf_input_t) :: ep
+    type(class_scf_result_t) :: er
+    integer :: nsub, kap, k, kk, j, nrun, irun, nsp, ib(1)
+    integer, allocatable :: rsub(:), rk(:)
+    character(len=256), allocatable :: rfile(:)
+    real(dp), allocatable :: rw(:), ef(:)
+    character(len=:), allocatable :: jfile
+    nsub = size(inp%ci%nsc); nsp = inp%ci%nspin
+    nrun = sum(inp%ci%nsc, mask=inp%ci%nsc > 1)
+    allocate (rsub(nrun), rk(nrun), rfile(nrun), rw(nrun), ef(nrun))
+    irun = 0
+    do kap = 1, nsub
+      if (inp%ci%nsc(kap) < 2) cycle
+      do k = 1, inp%ci%nsc(kap)
+        irun = irun + 1; rsub(irun) = kap; rk(irun) = k; rw(irun) = inp%ci%conc(k, kap)
+        rfile(irun) = inp%workdir//'start_'//trim(inp%subname(kap))//'_'// &
+                      trim(inp%species(inp%ci%spc(k, kap))%symbol)//'.pot'
+      end do
+    end do
+    if (par_root()) print '(a,i0,a)', '  start from the end members: ', nrun, ' ordered SCF runs (one per species of each '// &
+      'disordered sublattice)'
+    do irun = 1, nrun
+      ep = inp%ci
+      do kk = 1, nsub
+        if (inp%ci%nsc(kk) < 2) cycle
+        if (kk == rsub(irun)) then
+          j = rk(irun)
+        else
+          j = maxloc(inp%ci%conc(1:inp%ci%nsc(kk), kk), 1)
+        end if
+        ep%nsc(kk) = 1; ep%spc(:, kk) = 0; ep%spc(1, kk) = inp%ci%spc(j, kk); ep%conc(:, kk) = 0.0_dp; ep%conc(1, kk) = 1.0_dp
+      end do
+      ep%sro = .false.; if (allocated(ep%sro_cond)) deallocate (ep%sro_cond)
+      ep%epi_shells = 0; ep%spectral%on = .false.; ep%ndos = 0; ep%ef_scan = 0; ep%energy_depth_check = .false.
+      ep%pot_in = ''; ep%pot_out = rfile(irun); ep%tol = max(inp%ci%tol, 1.0e-4_dp); ep%maxit = max(inp%ci%maxit, 80)
+      call class_scf(ep, er, verbose=.false.)
+      ef(irun) = er%ef
+      if (par_root()) print '(a,a8,a,a4,a,l1,a,i0,a,f10.6,a,es9.2)', '    end member ', inp%subname(rsub(irun)), ' = ', &
+        inp%species(inp%ci%spc(rk(irun), rsub(irun)))%symbol, '  converged=', er%converged, '  iterations=', er%iter, &
+        '  E_F=', er%ef, '  dV=', er%dv
+      if (par_root() .and. .not. er%converged) print '(a)', '    WARNING: end member not converged; its last potential is used'
+    end do
+    jfile = inp%workdir//'start_endpoints.pot'
+    if (par_root()) then
+      call join_endpoint_potentials(inp%ci%nsc, nsp, rsub, rk, rw, ef, rfile, jfile)
+      print '(3a)', '  joined start potential: ', jfile, '  (alloy SCF starts here)'
+    end if
+    ib = 0; call par_sum_i(ib, 1)                 ! all ranks wait for the joined file
+    inp%ci%pot_in = jfile
+  end subroutine endpoint_start
+
+  !> Join end-member restart files into one start potential of the disordered input (endpoint_start).  nsc: species per sublattice
+  !> of the alloy; run irun put species rk(irun) alone on sublattice rsub(irun) (concentration rw(irun), Fermi level ef(irun)) and
+  !> wrote rfile(irun), whose component kappa is sublattice kappa.  Component (kappa, k) of a disordered sublattice takes the run
+  !> (kappa, k); a component of an ordered sublattice takes the rw-weighted mean over all runs (potential, E_nu, +U shift).
+  !> E_F in the header: the rw-weighted mean.
+  subroutine join_endpoint_potentials(nsc, nsp, rsub, rk, rw, ef, rfile, jfile)
+    integer, intent(in) :: nsc(:), nsp, rsub(:), rk(:)
+    real(dp), intent(in) :: rw(:), ef(:)
+    character(len=*), intent(in) :: rfile(:), jfile
+    type(pot_file_t), allocatable :: pf(:)
+    integer :: nsub, ncomp, nrun, kap, k, j, p, u, sg, i, irun
+    integer, allocatable :: off(:)
+    real(dp) :: wsum, efs
+    nsub = size(nsc); ncomp = sum(nsc); nrun = size(rsub)
+    allocate (pf(nrun), off(nsub))
+    off(1) = 0
+    do kap = 2, nsub; off(kap) = off(kap - 1) + nsc(kap - 1); end do
+    do irun = 1, nrun; call read_pot_file(rfile(irun), pf(irun)); end do
+    wsum = sum(rw); efs = sum(rw * ef) / wsum
+    open (newunit=u, file=jfile, status='replace', action='write')
+    write (u, '(a,es25.16)') '# asr sublattice component potentials (Ry): nspin ncomp; per component: z n r(n); E_nu(0:2) per spin; &
+                           &v(r_k, spin);  E_F= ', efs
+    write (u, '(2i5)') nsp, ncomp
+    do kap = 1, nsub
+      do k = 1, nsc(kap)
+        p = off(kap) + k
+        if (nsc(kap) > 1) then           ! the end-member run of (kappa, k): kappa is its component kappa
+          irun = findloc(rsub == kap .and. rk == k, .true., 1)
+          write (u, '(f8.2,i8,es25.16)') pf(irun)%z(kap), pf(irun)%n(kap), pf(irun)%r(kap)
+          do sg = 1, nsp; write (u, '(3es25.16)') pf(irun)%enu(:, sg, kap); end do
+          do i = 1, pf(irun)%n(kap); write (u, '(2es25.16)') pf(irun)%v(i, 1:nsp, kap); end do
+        else                                    ! ordered sublattice: weighted mean over the runs
+          write (u, '(f8.2,i8,es25.16)') pf(1)%z(kap), pf(1)%n(kap), pf(1)%r(kap)
+          do sg = 1, nsp; write (u, '(3es25.16)') [(sum([(rw(irun) * pf(irun)%enu(j, sg, kap), irun=1, nrun)]) / wsum, &
+                                                    j=0, 2)]; end do
+          do i = 1, pf(1)%n(kap)
+            write (u, '(2es25.16)') [(sum([(rw(irun) * pf(irun)%v(i, sg, kap), irun=1, nrun)]) / wsum, sg=1, nsp)]
+          end do
+        end if
+      end do
+    end do
+    if (any([(pf(irun)%hub, irun=1, nrun)])) then
+      write (u, '(a)') '# hubbard: +U shift V_sigma of the d channel (Ry), one line per component, one value per spin'
+      do kap = 1, nsub
+        do k = 1, nsc(kap)
+          if (nsc(kap) > 1) then
+            irun = findloc(rsub == kap .and. rk == k, .true., 1)
+            write (u, '(2es25.16)') pf(irun)%hubv(1:nsp, kap)
+          else
+            write (u, '(2es25.16)') [(sum([(rw(irun) * pf(irun)%hubv(sg, kap), irun=1, nrun)]) / wsum, sg=1, nsp)]
+          end if
+        end do
+      end do
+    end if
+    close (u)
+  end subroutine join_endpoint_potentials
+
+  !> One restart file of asr_class_scf (write_potentials): every component's mesh size, radius, E_nu and potential, and the
+  !> optional +U block.  The SRO block is not needed (end members have no SRO).
+  subroutine read_pot_file(fn, pf)
+    character(len=*), intent(in) :: fn
+    type(pot_file_t), intent(out) :: pf
+    integer :: u, ios, nc, ns, p, i, sg, nmax
+    character(len=512) :: line
+    real(dp) :: zz, rr, vv(2)
+    integer :: nn
+    integer, allocatable :: nlist(:)
+    real(dp), allocatable :: tmpv(:, :, :)
+    open (newunit=u, file=fn, status='old', action='read', iostat=ios)
+    if (ios /= 0) error stop 'endpoint_start: cannot open an end-member potential'
+    read (u, '(a)') line
+    read (u, *) ns, nc
+    allocate (pf%z(nc), pf%n(nc), pf%r(nc), pf%enu(0:2, ns, nc), pf%hubv(ns, nc), nlist(nc))
+    pf%hubv = 0.0_dp; pf%hub = .false.
+    allocate (tmpv(4000, ns, nc)); nmax = 0
+    do p = 1, nc
+      read (u, *) zz, nn, rr
+      if (nn > size(tmpv, 1)) error stop 'endpoint_start: radial mesh too long'
+      pf%z(p) = zz; pf%n(p) = nn; pf%r(p) = rr; nmax = max(nmax, nn)
+      do sg = 1, ns; read (u, *) pf%enu(:, sg, p); end do
+      do i = 1, nn
+        read (u, *) vv(1:ns); tmpv(i, 1:ns, p) = vv(1:ns)
+      end do
+    end do
+    allocate (pf%v(nmax, ns, nc)); pf%v = tmpv(1:nmax, :, :)
+    do
+      read (u, '(a)', iostat=ios) line
+      if (ios /= 0) exit
+      if (index(line, '# hubbard:') == 1) then
+        do p = 1, nc
+          read (u, *, iostat=ios) vv(1:ns)
+          if (ios /= 0) exit
+          pf%hubv(:, p) = vv(1:ns)
+        end do
+        pf%hub = (ios == 0)
+        exit
+      end if
+    end do
+    close (u)
+  end subroutine read_pot_file
+
   subroutine run_asr(inp, ok, res_out)
     type(run_input_t), intent(inout) :: inp
     logical, intent(out) :: ok
@@ -995,6 +1185,15 @@ contains
       (' '//trim(inp%subname(p))//' ', inp%ci%srad(p), p=1, inp%ci%st%nlabel)
     inp%ci%ndos = inp%npoints; inp%ci%dos_emin = inp%emin; inp%ci%dos_emax = inp%emax; inp%ci%dos_eta = inp%eta
     t_scf = rep_wall()
+    if (.not. allocated(inp%start)) inp%start = merge('file ', 'atoms', len_trim(inp%ci%pot_in) > 0)
+    inp%start = trim(inp%start)
+    if (inp%start == 'endpoints') then
+      if (any(inp%ci%nsc > 1)) then
+        call endpoint_start(inp)
+      else
+        inp%start = 'atoms'
+      end if
+    end if
     call class_scf(inp%ci, res, verbose=.true.)
     t_scf = rep_wall() - t_scf
     if (present(res_out)) res_out = res
@@ -1439,6 +1638,7 @@ contains
     ! Mixing
     rep%mix_type = 'Anderson'
     rep%mix_beta = inp%ci%beta
+    if (allocated(inp%start)) rep%start = inp%start
     rep%mix_history = inp%ci%mix_history
     rep%mix_restart = inp%ci%beta_restart
     rep%dvmax = 0.15_dp
