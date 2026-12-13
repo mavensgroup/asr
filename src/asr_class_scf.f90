@@ -84,7 +84,7 @@ module asr_class_scf
                           spectral_dressing, spectral_dressing_f, spectral_window
   implicit none
   private
-  public :: class_scf_input_t, class_scf_result_t, class_scf
+  public :: class_scf_input_t, class_scf_result_t, class_scf, class_scf_iter_hook
 
   type :: class_scf_input_t
     type(asa_class_t), allocatable :: spec(:)          !! chemical species
@@ -254,12 +254,22 @@ module asr_class_scf
     real(dp), allocatable :: rot(:, :, :)                 !! their Cartesian rotations
   end type sub_graph_t
 
+  !> Called after every SCF iteration (not the energy depth probes) with the result so far: res%iter, the hist_* arrays up to
+  !> res%iter, and the component maps (comp_cls, comp_spec, comp_w, comp_x, ncomp, nspin).  Every rank calls it.
+  abstract interface
+    subroutine class_scf_iter_hook(res)
+      import :: class_scf_result_t
+      type(class_scf_result_t), intent(in) :: res
+    end subroutine class_scf_iter_hook
+  end interface
+
 contains
 
-  subroutine class_scf(inp, res, verbose)
+  subroutine class_scf(inp, res, verbose, iter_hook)
     type(class_scf_input_t), intent(in) :: inp
     type(class_scf_result_t), intent(out) :: res
     logical, intent(in), optional :: verbose
+    procedure(class_scf_iter_hook), optional :: iter_hook   !! after every iteration (the driver rewrites the report)
     type(xc_lda_t) :: xf
     type(asa_input_t) :: ai
     type(potpar_t), allocatable :: pps(:, :)                ! (component, spin)
@@ -572,6 +582,8 @@ contains
     allocate (res%hist_npass(inp%maxit), res%hist_wall(inp%maxit), res%hist_denu(inp%maxit), ecp(n_et, ncomp), &
               res%dosef(ncomp, nsp, 0:2))
     res%hist_npass = 0; res%hist_wall = 0.0_dp; res%hist_denu = 0.0_dp; ecp = 0.0_dp; res%dosef = 0.0_dp
+    res%ncomp = ncomp; res%nspin = nsp                   ! the component maps, for iter_hook during the SCF (set again at the end)
+    res%comp_cls = pcl; res%comp_spec = psp; res%comp_w = w; res%comp_x = xp
     br = inp%beta; if (inp%beta_restart > 0.0_dp) br = inp%beta_restart
     call timer_stop(res%timer, tb_setup)
 
@@ -971,6 +983,7 @@ contains
         call timer_start(res%timer, tb_io); call write_potentials(); call timer_stop(res%timer, tb_io)
       end if
       res%hist_wall(it) = wall_seconds() - tw_it
+      if (present(iter_hook)) call iter_hook(res)
       ! dV below the tolerance with E_nu held at the top margin is not a fixed point (the result would depend on the margin);
       ! E_nu held at the floor is one, since its target is held there too
       if ((dvstop() < inp%tol .and. it > 3) .or. it == inp%maxit) then

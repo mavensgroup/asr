@@ -42,9 +42,17 @@ tail -2 asr.out          # the status line
 | `files written` | The files of this run |
 | `end of run` | Finish time, total wall time and one status line |
 
-The run writes this file twice. At the start it holds the banner, the input and the status line
-`RUNNING`. At the end the full report replaces it. A run that stops early (killed, out of
-time, a crash) leaves the first version, so the run is still identified.
+The run rewrites this file while it goes. At the start it holds the banner, the input and the
+status `RUNNING`. After every SCF iteration it also holds the iteration count, the last dV
+against the tolerance, the time it was written, the wall time and memory so far, the host and
+process id, and the section `SCF history` up to that iteration. At the end the full report
+replaces it. The converged results (charges, moments, energy terms, checks) appear only then.
+
+Each version is written to a temporary file beside the report and renamed over it. A run that
+stops early (killed, out of time, a crash) therefore leaves the last complete version: the run
+is identified and its SCF history is readable. A file with status `RUNNING` whose process is
+gone, or which has not been rewritten for longer than an iteration takes, belongs to a run that
+stopped.
 
 The status line is one of
 
@@ -173,7 +181,7 @@ the text report. Numbers carry the full double precision; units are in the key n
 | `schema` | `"asr-summary-1"` |
 | `provenance` | version, git revision, dirty flag, compiler, host, MPI ranks, OpenMP threads, input file, input fingerprint |
 | `method` | route, levels, recursion steps, rank, spin, XC |
-| `status` | `converged`, `iterations`, `warnings` (the list of the report) |
+| `status` | `state` (`"finished"`), `converged`, `iterations`, `warnings` (the list of the report) |
 | `fermi_energy_ry`, `total_energy_ry_per_site` | \(E_F\), \(E_{tot}\) |
 | `total_energy_t0_ry_per_site`, `dos_ef_thermal_per_site_per_ry` | \(E_0\) at \(T = 0\) and \(D_T(E_F)\); recursion runs with `fermi_kt` > 0 only |
 | `dos_ef_thermal_spread_per_site_per_ry`, `total_energy_t0_depth_uncertainty_ry_per_site`, `total_energy_t0_reliable` | spread of \(D_T\) over the depths \(m\), \(m-4\), \(m-8\); the resulting uncertainty of \(E_0\); `false` when the spread exceeds 5 % or a \(D_T\) is negative |
@@ -185,6 +193,11 @@ the text report. Numbers carry the full double precision; units are in the key n
 | `spectral` | only with `[spectral]`: file, k points, energies, \(\eta\), `rmax`, window, chain steps, target sites and the built-in checks |
 | `epi` | only with `[epi]`: file, path points, `symmetric`, `energy_block`, the weight below the contour bottom, and per pair type the data of the report with `u_band_ry` and `u_es_ry` (Ry, full precision) |
 | `timing_s` | total wall and CPU time, wall time per part |
+
+While the run goes, the file holds `schema`, `provenance`, `method`, `history` so far and a
+`status` with `state` `"running"`, `written`, `pid`, `wall_s`, `memory_gb`,
+`peak_memory_gb`, `tolerance_ry`, `max_iterations` and `iterations`. It is rewritten
+after every SCF iteration, like the report.
 
 ```python
 import json

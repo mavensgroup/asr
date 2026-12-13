@@ -991,7 +991,9 @@ contains
     if (par_root()) then
       call rep_provenance(inp, rep, nthr, start_d, start_t)
       call rep_banner(output_unit, rep)
+      rep%max_iter = inp%ci%maxit; rep%tol = inp%ci%tol; rep%running = .true.
       call rep_write_running(rep, inp%workdir//inp%out_file)
+      call rep_write_json_running(rep, inp%workdir//rep%json_file)
       flush (output_unit)
     end if
     print '(a,a)', 'asr (augmented-space recursion)  ', inp%name
@@ -1011,7 +1013,7 @@ contains
       (' '//trim(inp%subname(p))//' ', inp%ci%srad(p), p=1, inp%ci%st%nlabel)
     inp%ci%ndos = inp%npoints; inp%ci%dos_emin = inp%emin; inp%ci%dos_emax = inp%emax; inp%ci%dos_eta = inp%eta
     t_scf = rep_wall()
-    call class_scf(inp%ci, res, verbose=.true.)
+    call class_scf(inp%ci, res, verbose=.true., iter_hook=iter_report)
     t_scf = rep_wall() - t_scf
     if (present(res_out)) res_out = res
     ncomp = res%ncomp
@@ -1077,6 +1079,30 @@ contains
 
     ok = res%converged
   contains
+    !> class_scf iter_hook: rank 0 rewrites asr.out and asr.json with the SCF history so far (status RUNNING)
+    subroutine iter_report(r)
+      use asr_runstats, only: memory_gb
+      type(class_scf_result_t), intent(in) :: r
+      integer :: q
+      if (.not. par_root()) return
+      rep%iter = r%iter; rep%converged = .false.; rep%nspin = r%nspin
+      rep%hist_etot = r%hist_etot; rep%hist_dv = r%hist_dv; rep%hist_denu = r%hist_denu; rep%hist_ef = r%hist_ef
+      rep%hist_npass = r%hist_npass; rep%hist_wall = r%hist_wall; rep%hist_moment = r%hist_moment; rep%hist_qnet = r%hist_qnet
+      if (rep%ncomp /= r%ncomp) then
+        rep%ncomp = r%ncomp
+        if (allocated(rep%comp)) deallocate (rep%comp)
+        allocate (rep%comp(r%ncomp))
+        do q = 1, r%ncomp
+          rep%comp(q)%label = trim(inp%species(r%comp_spec(q))%symbol)//'@'//trim(inp%subname(r%comp_cls(q)))
+          rep%comp(q)%weight_per_site = r%comp_w(q)
+        end do
+      end if
+      rep%wall_total = rep_wall() - t0
+      call memory_gb(rep%mem_rss_gb, rep%mem_peak_gb)
+      call rep_write_running(rep, inp%workdir//inp%out_file)
+      call rep_write_json_running(rep, inp%workdir//rep%json_file)
+    end subroutine iter_report
+
     real(dp) function avg_ws(kind)
       use asr_strconst, only: avg_ws_radius, standard_alpha
       character(len=*), intent(in) :: kind
