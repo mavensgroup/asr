@@ -22,7 +22,7 @@ module asr_report
 
   public :: rep_run_t, rep_component_t, rep_sublattice_t, rep_sro_t, rep_site_t, rep_spectral_t, rep_label_rows, rep_spectral, &
             rep_epi_t, rep_epi_pair_t, rep_epi
-  public :: rep_write_report, rep_write_json, rep_write_dos_header, rep_wall, fnv1a64_file
+  public :: rep_write_report, rep_write_running, rep_write_json, rep_write_dos_header, rep_wall, fnv1a64_file
   public :: rep_banner, rep_echo_input, rep_input, rep_method, rep_structure, rep_sro, rep_scf_history
   public :: rep_energy, rep_components, rep_fermi, rep_checks, rep_timing, rep_warnings, rep_files, rep_close
   public :: ry_to_ev, bohr_to_ang, gamma_e_const, chi_p_const, get_host, get_pid, collect_warnings, clean_flags, fmt_dt
@@ -150,6 +150,7 @@ module asr_report
     character(len=10) :: start_date = '', start_time = ''
     character(len=10) :: finish_date = '', finish_time = ''
     real(dp) :: wall_total = 0.0_dp
+    real(dp) :: mem_peak_gb = -1.0_dp             !! highest resident memory of rank 0 (GB, VmHWM); -1: not available
     integer :: mpi_ranks = 1
     real(dp), allocatable :: chain_rank_wall(:)   !! wall time of each rank's own chains (s); recursion only
     integer :: chain_split(2) = [0, 1]           !! teams x threads per team of the last chain pass
@@ -1228,6 +1229,10 @@ contains
         call wline(u, trim(bal))
       end if
     end if
+    if (r%mem_peak_gb >= 0.0_dp) then
+      write (bal, '(a,f10.2,a)') ' peak resident memory, rank 0: ', r%mem_peak_gb, ' GB'
+      call wline(u, trim(bal))
+    end if
     call wline(u, ' rank 0 of ' // trim(itoa(r%mpi_ranks)) // '; CPU time is the process time of this rank (all threads)')
   contains
     subroutine trow(name, calls, w, c)
@@ -1339,6 +1344,22 @@ contains
     end if
     call wline(u, repeat('=', 90))
   end subroutine rep_close
+
+  !> The report file at the start of a run: provenance and the resolved input, with status RUNNING.  The full report replaces it
+  !> at the end; a run that stops early leaves this file, so the run is still identified.
+  subroutine rep_write_running(r, filename)
+    type(rep_run_t), intent(in) :: r
+    character(len=*), intent(in) :: filename
+    integer :: u
+    open (newunit=u, file=filename, status='replace', action='write')
+    call rep_banner(u, r)
+    call rep_input(u, r)
+    call rep_section(u, 'status')
+    call wline(u, ' status             : RUNNING')
+    call wline(u, ' the full report replaces this file at the end of the run; the run log has the iterations so far')
+    call wline(u, repeat('=', 90))
+    close (u)
+  end subroutine rep_write_running
 
   !> Write the entire text report to a file.
   subroutine rep_write_report(r, filename)
@@ -1555,6 +1576,7 @@ contains
     write (u, '(a)') '  "timing_s": {'
     write (u, '(a,f12.2,a)') '    "total_wall": ', r%timer%wall_total, ','
     write (u, '(a,f12.2,a)') '    "total_cpu": ', r%timer%cpu_total, ','
+    if (r%mem_peak_gb >= 0.0_dp) write (u, '(a,f12.3,a)') '    "peak_memory_gb": ', r%mem_peak_gb, ','
     if (allocated(r%chain_rank_wall)) then
       write (u, '(a)', advance='no') '    "chain_wall_per_rank": ['
       do k = 1, size(r%chain_rank_wall)

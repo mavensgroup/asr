@@ -49,6 +49,7 @@
 !> et_dc gains -sum_sigma V_sigma,in N_sigma (the shift is part of the input potential), et_hubbard holds E_U of the output
 !> N_sigma.  At the fixed point this is the DFT+U functional, stationary in V_sigma,in.
 module asr_class_scf
+  use, intrinsic :: iso_fortran_env, only: output_unit
   use asr_kinds, only: dp, pi
   use asr_lapack, only: zheev, zhegv, zgesv
   use asr_radial
@@ -119,6 +120,7 @@ module asr_class_scf
     real(dp) :: chain_tol = 0.0_dp
     !> after the last iteration, evaluate E_total again with the chains cut by 4 and 8 steps (fermi_kt > 0; two extra passes)
     logical :: energy_depth_check = .true.
+    logical :: sum_rule_check = .true.                 !! one contour pass up to 6 Ry at the start potential (diagnostic, printed)
     integer :: fermi_poles = 0
     character(len=8) :: ed_tail = 'hull'                !! asr_chain%ed_tail; 'bp' is not safe on complex chains
     character(len=8) :: route = 'edc'                   !! 'edc' (H^(2), asr_edc) or 'ed3' (full generalised ASA problem, asr_ed3)
@@ -293,7 +295,7 @@ contains
     real(dp), allocatable :: ahat(:, :)
     real(dp), allocatable :: dqv(:), ucur(:), uout(:), vfl(:)
     logical :: uload
-    real(dp) :: tw0, tc0, tw_it
+    real(dp) :: tw0, tc0, tw_it, tw_sr, rss_, peak_
     real(dp), allocatable :: ecp(:, :)
     integer :: offu
     character(len=:), allocatable :: smsg
@@ -302,6 +304,12 @@ contains
     integer :: grp(9), ngrp, rep(9), wgt(9)
     logical :: vb, hlo, hhi, core_ok, ed3
     integer :: teams_said(2)                    !! the last thread split of chain_greens that was printed (nout, nin)
+    ! progress of a long pass over the chains (prog_begin, prog_tick): work done and in total (operator dimension x tasks),
+    ! wall time at the start and at the last report, the pass name, and the SCF step that runs it
+    real(dp) :: prog_w, prog_wtot, prog_t0, prog_tlast
+    character(len=80) :: prog_what
+    character(len=48) :: prog_tag
+    real(dp) :: prog_dt                         !! seconds between progress reports (900; diagnostic: ASR_PROGRESS_SECONDS)
     real(dp), allocatable :: qch(:, :, :), dsm(:, :, :, :), qclo(:, :, :), qchi(:, :, :), dmlo(:, :, :, :), dmhi(:, :, :, :)
     real(dp) :: phi2, asym_max, psd_max
     integer :: npsd, nnode
@@ -323,7 +331,8 @@ contains
     if (ed3 .and. len_trim(inp%ef_scan_dump) > 0) error stop 'class_scf: ef_scan_dump is not available with route = ed3'
     phi2 = merge(0.0_dp, 1.0_dp, ed3)                  ! weight of phi phiddot in the density
     vb = .false.; if (present(verbose)) vb = verbose
-    teams_said = 0
+    teams_said = 0; prog_tag = ''; prog_what = ''
+    call progress_interval(prog_dt)
     npsd = 0; nnode = 0
     nsp = inp%nspin; fs = 2.0_dp / real(nsp, dp)
     c = c_nonrel; if (inp%relativistic) c = c_ry
@@ -508,6 +517,11 @@ contains
     res%cluster_sites = [(sgr(kap)%cg%n, kap=1, ncls)]
     if (vb) print '(a,i0,a,i0,a,i0,a,i0,a,i0)', '  class ASR: components=', ncomp, '  levels=', ngen, '  recursion steps=', nlev, &
       '  rank<=', inp%maxrank, '  nspin=', nsp
+    if (vb) then
+      call memory_gb(rss_, peak_)
+      print '(a,f10.1,a,a)', '  setup done after ', wall_seconds() - tw0, ' s;  memory ', trim(mem_text(rss_, peak_))
+      flush (output_unit)
+    end if
     ! ---- screened fluctuation electrostatics: F = (G00 + G1 Ahat)^-1 (W00 + W1 Ahat)
     allocate (ahat(ncomp, ncomp), res%fscr(ncomp, ncomp)); ahat = 0.0_dp
     if (inp%sro) then
@@ -563,10 +577,12 @@ contains
 
     ! energy depth check: after the last iteration, probe passes evaluate E_total at the same input potential with the chains
     ! cut by 4 and 8 steps (E_F search, densities and energy; no mixing).  The loop runs size(eprobe) passes beyond maxit for them.
+    prog_tag = ''
     probing = .false.; iprobe = 0; nlev_full = nlev; nclamp_post = 0; nfloor_post = 0; ef_post = 0.0_dp; eprobe = 0.0_dp
     want_probe = inp%fermi_kt > 0.0_dp .and. inp%energy_depth_check .and. inp%ef_scan == 0
     do it = 1, inp%maxit + size(eprobe)
       if (it > inp%maxit .and. .not. probing) exit
+      write (prog_tag, '(a,i0)') 'iteration ', it
       ed_nchain = 0; ed_nlev = 0; ed_nfall = 0; res%nclamp = 0; res%nfloor = 0; ed3_nwin = 0; ed3_ncap = 0
       if (.not. probing) then
         cr_pre = cr; enu_pre = enu
@@ -592,8 +608,13 @@ contains
         end do
       end if
       call all_params()
-      if (vb .and. it == 1) then
-        call ed_moments(6.0_dp, mom, dosef, qch, dsm)
+      if (vb .and. it == 1 .and. inp%sum_rule_check) then
+        print '(a)', '  sum-rule check: one pass of the production contour up to 6 Ry ([asr] sum_rule_check)'
+        flush (output_unit)
+        tw_sr = wall_seconds()
+        prog_tag = 'iteration 1'
+        call ed_moments(6.0_dp, mom, dosef, qch, dsm, tbk=tb_sumrule)
+        write (prog_tag, '(a,i0)') 'iteration ', it
         do p = 1, ncomp
           print '(a,i0,a,3f9.4)', '  sum rule (E_F=6 Ry), component ', p, ': M0(s,p,d)/(1,3,5) =', (qch(p, 1, l) / real(2 * l + 1, dp), l=0, 2)
           if (ed3) print '(a,i0,a,3f10.5)', '  ed3 component ', p, ': p^gamma(s,p,d) of this potential =', pps(p, 1)%p
@@ -601,6 +622,7 @@ contains
         if (ed3) print '(a,f9.4,a)', '  ed3 sum rule: weighted channel charge per orbital =', &
           sum([(w(p) * sum(qch(p, 1, :)) / 9.0_dp, p=1, ncomp)]), ' (1 only if all pencil eigenvalues lie below 6 Ry; single channels differ from 1)'
         print '(a)', '  (this sum rule runs the production contour up to 6 Ry: a rough check, a few per cent off at 32 contour points)'
+        print '(a,f10.1,a)', '  sum-rule check done in ', wall_seconds() - tw_sr, ' s (counted in iteration 1)'
       end if
       if (it == 1 .and. inp%ef_scan == 0) then
         call weight_below(res%wbelow1)
@@ -620,6 +642,7 @@ contains
       nfe = 16
       hlo = .false.; hhi = .false.; side = 0
       do jf = 1, nfe
+        write (prog_tag, '(a,i0,a,i0)') 'iteration ', it, ', E_F step ', jf
         call ed_moments(ef, mom, dosef, qch, dsm)
         nn = fs * sum([(w(p) * sum(qch(p, 1:nsp, :)), p=1, ncomp)])
         dvc = fs * sum([(w(p) * sum(dosef(p, 1:nsp, :)), p=1, ncomp)])
@@ -653,6 +676,7 @@ contains
         end if
         ef = ef + e
       end do
+      write (prog_tag, '(a,i0)') 'iteration ', it
       if (abs(nn - nelec) >= max(2.0e-4_dp, 1.0e-3_dp * dvc) .and. vb) print '(a,i0,a,es10.3)', '    warning: E_F search not converged after ', nfe, &
         ' passes: N - N_elec =', nn - nelec
       efmode = 0; efshift = 0.0_dp
@@ -938,7 +962,11 @@ contains
         print '(a,i0,a,a,a,es9.2,a,es10.3,a,i0,a,i0,a,f8.4,a,es10.3)', '      E_F passes ', npass, ' final ', &
           trim(merge('bracket', 'dos    ', efmode == 1)), ' shift ', efshift, '  |r|_2=', r2n, '  max dV: comp ', pdv, ' spin ', sgdv, &
           ' r=', cr(max(pdv, 1))%mesh%r(max(kdv, 1)), '  max dE_nu=', denu
+        call memory_gb(rss_, peak_)
+        print '(a,f10.1,a,a,a,a)', '      wall time ', wall_seconds() - tw_it, ' s (run so far ', trim(dur_text(wall_seconds() - tw0)), &
+          ');  memory ', trim(mem_text(rss_, peak_))
       end if
+      flush (output_unit)
       if (len_trim(inp%pot_out) > 0) then                          ! every iteration: a stopped run restarts from here
         call timer_start(res%timer, tb_io); call write_potentials(); call timer_stop(res%timer, tb_io)
       end if
@@ -958,6 +986,7 @@ contains
         call restore_pre()
       end if
     end do
+    prog_tag = ''
     if (probing) then
       cr = cr_post; enu = enu_post; mom = mom_post; qch = qch_post; dosef = dosef_post; ef = ef_post; nlev = nlev_full
       if (allocated(dsm_post)) dsm = dsm_post
@@ -1059,6 +1088,88 @@ contains
       if (allocated(ucur_pre)) ucur = ucur_pre
     end subroutine restore_pre
 
+    !> Seconds between the progress reports of a long chain pass: 900, or the environment variable ASR_PROGRESS_SECONDS
+    !> (diagnostic, e.g. to see the reports on a short test run).  A pass shorter than this reports nothing.
+    subroutine progress_interval(dt)
+      real(dp), intent(out) :: dt
+      character(len=32) :: v
+      integer :: ln, st_, ios
+      dt = 900.0_dp
+      call get_environment_variable('ASR_PROGRESS_SECONDS', v, ln, st_)
+      if (st_ /= 0 .or. ln == 0) return
+      read (v(1:ln), *, iostat=ios) dt
+      if (ios /= 0 .or. dt <= 0.0_dp) error stop 'ASR_PROGRESS_SECONDS must be a positive number'
+    end subroutine progress_interval
+
+    !> a duration for the run log: '42 s', '12.5 min' or '3.27 h'
+    function dur_text(sec) result(t)
+      real(dp), intent(in) :: sec
+      character(len=24) :: t
+      character(len=16) :: a
+      if (sec < 120.0_dp) then
+        write (a, '(f16.0)') sec; t = trim(adjustl(a(1:len_trim(a) - 1))) // ' s'
+      else if (sec < 7200.0_dp) then
+        write (a, '(f16.1)') sec / 60.0_dp; t = trim(adjustl(a)) // ' min'
+      else
+        write (a, '(f16.2)') sec / 3600.0_dp; t = trim(adjustl(a)) // ' h'
+      end if
+    end function dur_text
+
+    !> 'x.xx GB resident, y.yy GB peak' (memory_gb), or 'not available'
+    function mem_text(rss, peak) result(t)
+      real(dp), intent(in) :: rss, peak
+      character(len=64) :: t
+      character(len=12) :: a, b
+      if (rss < 0.0_dp .or. peak < 0.0_dp) then
+        t = 'not available'
+      else
+        write (a, '(f12.2)') rss; write (b, '(f12.2)') peak
+        t = trim(adjustl(a)) // ' GB resident, ' // trim(adjustl(b)) // ' GB peak'
+      end if
+    end function mem_text
+
+    !> start of one pass over the chains: its name and its total work on this rank (sum of the task weights of prog_tick)
+    subroutine prog_begin(what, wtot)
+      character(len=*), intent(in) :: what
+      real(dp), intent(in) :: wtot
+      prog_what = what; prog_wtot = max(wtot, tiny(1.0_dp)); prog_w = 0.0_dp
+      prog_t0 = wall_seconds(); prog_tlast = prog_t0
+    end subroutine prog_begin
+
+    !> one task of the pass is done (every thread, inside the parallel region).  Rank 0 prints the share of its work done, at
+    !> most once per prog_dt seconds and only after the pass has run prog_dt seconds, with a linear estimate of the time left.
+    !> The weight of a task is the dimension of its augmented-space operator, the cost of one chain step; the chain depths
+    !> (window rule) still vary, so the estimate is rough.  The output is flushed: a redirected log shows it at once.
+    subroutine prog_tick(wt)
+      real(dp), intent(in) :: wt
+      real(dp) :: tn, tl, wd, el, f
+      !$omp atomic update
+      prog_w = prog_w + wt
+      if (par_rank() /= 0) return
+      tn = wall_seconds()
+      !$omp atomic read
+      tl = prog_tlast
+      if (tn - tl < prog_dt) return
+      !$omp critical (asr_progress)
+      !$omp atomic read
+      tl = prog_tlast
+      if (tn - tl >= prog_dt) then
+        !$omp atomic write
+        prog_tlast = tn
+        !$omp atomic read
+        wd = prog_w
+        el = tn - prog_t0; f = min(wd / prog_wtot, 1.0_dp)
+        if (f > 0.0_dp) then
+          print '(a,a,a,f5.1,a,a,a,a,a)', '  progress, ', trim(prog_what), ': ', 100.0_dp * f, ' % of the chain work after ', &
+            trim(dur_text(el)), '; about ', trim(dur_text(el * (1.0_dp - f) / f)), ' left'
+        else
+          print '(a,a,a,a)', '  progress, ', trim(prog_what), ': no task done after ', trim(dur_text(el))
+        end if
+        flush (output_unit)
+      end if
+      !$omp end critical (asr_progress)
+    end subroutine prog_tick
+
     subroutine all_params()
       integer :: pp_, gg, ll
       call timer_start(res%timer, tb_params)
@@ -1082,8 +1193,9 @@ contains
 
     !> occupied moments mo(component, spin, k, l) on the contour to efv, the DOS at E_F (node nq + 1), the channel charges qc
     !> (edc: M0; ed3: q0 + p^gamma q2, dosv is their DOS) and with ed3 the DOS dm(component, spin, k, l) of each q_k
-    subroutine ed_moments(efv, mo, dosv, qc, dm)
+    subroutine ed_moments(efv, mo, dosv, qc, dm, tbk)
       real(dp), intent(in) :: efv
+      integer, intent(in), optional :: tbk           !! timer bucket of the chains (default tb_chains)
       real(dp), intent(out) :: mo(:, :, 0:, 0:), dosv(:, :, 0:), qc(:, :, 0:), dm(:, :, 0:, 0:)
       complex(dp), allocatable :: zq(:), wq(:), gz(:, :, :, :), gb(:, :, :, :, :)
       real(dp) :: xm(0:2), xd(0:2), oa(0:2), a_, b_, c_, t_
@@ -1095,7 +1207,7 @@ contains
       allocate (gz(nq + 1, nomax, ncomp, nsp))
       mo = 0.0_dp; dosv = 0.0_dp; dm = 0.0_dp
       if (.not. ed3) then
-        call chain_greens(zq, gz)
+        call chain_greens(zq, gz, tbk=tbk)
         npsd = 0; nnode = 0
         do gg = 1, nsp
           do pp_ = 1, ncomp
@@ -1124,7 +1236,7 @@ contains
       end if
       allocate (gb(nq + 1, nomax, ncomp, nsp, 0:3))
       call chain_dump_open(efv)
-      call chain_greens(zq, gz, gb, wq=wq(1:nq), efv=efv)
+      call chain_greens(zq, gz, gb, tbk=tbk, wq=wq(1:nq), efv=efv)
       call chain_dump_close()
       call node_dump(efv, zq, wq, nq, gb)
       call crystal_dump(efv, zq, wq, nq)
@@ -1457,7 +1569,7 @@ contains
       type(edn_t), allocatable :: es(:, :)
       type(ed3_t), allocatable :: e3(:, :)
       integer :: gg, pp_, nbe, kp, ib, nth, nout, nin, nmy, ntg_, t_, lvl
-      real(dp) :: tw0
+      real(dp) :: tw0, wmy
       complex(dp), allocatable :: trk(:)
       integer(8) :: cnt0(5), cnt(5)
       ib = tb_chains; if (present(tbk)) ib = tbk
@@ -1491,10 +1603,13 @@ contains
       ! chain (asr_chain::chain_teams; nested OpenMP, the inner loops of asr_augcls).  Otherwise one thread per chain, as before.
       ! The inner loops write disjoint parts of the vectors, so the results do not depend on the split.
       ntg_ = size(zs); if (nbe > 0) ntg_ = (size(zs) + nbe - 1) / nbe
-      nmy = 0
+      nmy = 0; wmy = 0.0_dp
       do t_ = 1, ntg_ * nomax * ncomp * nsp
-        if (mod((t_ - 1) / ntg_, nomax) + 1 > norb(pcl(mod((t_ - 1) / (ntg_ * nomax), ncomp) + 1))) cycle   ! no such start orbital
-        if (mod(t_ - 1 + (t_ - 1) / ntg_, par_size()) == par_rank()) nmy = nmy + 1
+        kp = pcl(mod((t_ - 1) / (ntg_ * nomax), ncomp) + 1)
+        if (mod((t_ - 1) / ntg_, nomax) + 1 > norb(kp)) cycle   ! no such start orbital
+        if (mod(t_ - 1 + (t_ - 1) / ntg_, par_size()) == par_rank()) then
+          nmy = nmy + 1; wmy = wmy + real(cop(kp)%op%dim(), dp)   ! the weight of the task in chain_worker (prog_tick)
+        end if
       end do
       nth = 1
       !$ nth = omp_get_max_threads()
@@ -1512,6 +1627,11 @@ contains
         teams_said = [nout, nin]
       end if
       tw0 = wall_seconds()
+      if (len_trim(prog_tag) > 0) then
+        call prog_begin(trim(tb_name(ib)) // ' (' // trim(prog_tag) // ')', wmy)
+      else
+        call prog_begin(trim(tb_name(ib)), wmy)
+      end if
       chain_vec_par = nin > 1                                 ! the element-wise chain loops: parallel only inside a team
       !$omp parallel num_threads(nout)
       !$ if (nin > 1) call omp_set_num_threads(nin)
@@ -1672,6 +1792,7 @@ contains
         else
           call edc_green_blk(lop(kp), lbw(kp), es(pp_, gg), zs(j1:j2), iv, nlev, gz(j1:j2, o, pp_, gg))
         end if
+        call prog_tick(real(cop(kp)%op%dim(), dp))
       end do
       !$omp end do
       do kp = 1, ncls
@@ -2188,7 +2309,7 @@ contains
       integer, allocatable :: tnode(:, :, :), tgop(:, :, :), tn_(:, :), tg_(:, :), shell(:, :), kop(:), t0(:)
       real(dp), allocatable :: orig_w(:), tdisp(:, :, :), tw(:, :, :, :, :, :), ee(:), v(:), r2sh(:), wwin(:, :), fs3(:, :, :)
       complex(dp), allocatable :: zs(:), gdg(:, :, :, :, :), gdg4(:, :, :, :, :)
-      real(dp) :: rmax2, gmax, gmax0, a_, de, amax, rmin_s
+      real(dp) :: rmax2, gmax, gmax0, a_, de, amax, rmin_s, wsp
       integer :: norig, noc, oc_, ne, nst, nt, ntmax, nsm, ks, cl_, t_, uo, u2, kp, pp_, gg, i, j, l_, ik, nkp, nsh, nopd, it_
       real(dp), allocatable :: dsp(:, :, :)
       logical, allocatable :: mn_(:)
@@ -2339,6 +2460,12 @@ contains
       zs = cmplx(ee, inp%spectral%eta, dp)
       allocate (gdg(9, ntmax, ne, nsp, norig), gdg4(9, ntmax, ne, nsp, norig)); gdg = (0.0_dp, 0.0_dp); gdg4 = (0.0_dp, 0.0_dp)
       chain_vec_par = .false.                                 ! one thread per chain (asr_chain::chain_vec_par)
+      wsp = 0.0_dp                                            ! this rank's work, weighted as in spectral_worker (prog_tick)
+      do j = 1, ne * 9 * noc * nsp
+        if (mod(j - 1 + (j - 1) / ne, par_size()) /= par_rank()) cycle
+        wsp = wsp + real(sop(oc_orig(mod((j - 1) / (9 * ne), noc) + 1))%op%dim(), dp)
+      end do
+      call prog_begin(trim(tb_name(tb_spectral)), wsp)
       !$omp parallel
       call spectral_worker(sop, ms, es, e3s, zs, nst, oc_orig, oc_comp, tnode, tgop, tw, gdg, gdg4)
       !$omp end parallel
@@ -2702,6 +2829,7 @@ contains
         gdg(o_, :, j_, s_, u_) = gdg(o_, :, j_, s_, u_) + xp(p_) * gp(o_, :)
         gdg4(o_, :, j_, s_, u_) = gdg4(o_, :, j_, s_, u_) + xp(p_) * gp4(o_, :)
         !$omp end critical (spectral_acc)
+        call prog_tick(real(sop(u_)%op%dim(), dp))
       end do
       !$omp end do
       do u_ = 1, norig
