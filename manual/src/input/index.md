@@ -45,6 +45,25 @@ in [[asr_driver]]. The old `[calculation] kind = ...` input (`model`, `lmto`,
 Only [TB-LMTO-ASA](../hamiltonian/tb_lmto_asa.html) is implemented, so there is
 no key to select a Hamiltonian ([Hamiltonians](../hamiltonian/index.html)).
 
+## Checking an input before it runs
+
+`tools/asr_check.py` needs only Python 3.11 and runs on a login node:
+
+```sh
+python3 tools/asr_check.py my.toml          # errors, warnings, notes; exit 1 on errors
+python3 tools/asr_check.py --template alloy > my.toml
+```
+
+It checks the file against `schema/asr.schema.json` (unknown keys with a suggestion, types, enums, ranges) and then the
+rules that join several keys: concentrations, species without a `[[species]]` entry, radii that do not fill the cell,
+`start` with `start_potential`, keys that belong to the other method, and advice such as `cluster_radius` with empty spheres.
+The checker never replaces the reader: the program still validates everything itself.
+
+The same schema gives completion, hover help and validation in any editor with a TOML language server.  With
+[Taplo](https://taplo.tamasfe.dev/) the repository file `.taplo.toml` applies it to the examples.  For another file add
+`#:schema /path/to/asr_new/schema/asr.schema.json` as its first line.  After a key changes in `src/asr_driver.f90`, edit
+`tools/gen_schema.py`, run it, and run `tools/check_schema_keys.py`, which fails if the schema and the reader differ.
+
 ## `[calculation]`
 
 | Key | Default | Meaning |

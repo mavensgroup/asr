@@ -1,0 +1,798 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "asr input",
+  "description": "One TOML file describes an asr run. Unknown keys are errors in the program too.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "calculation": {
+      "type": "object",
+      "description": "Run name and method",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Free text, echoed in output headers",
+          "default": "asr"
+        },
+        "method": {
+          "type": "string",
+          "description": "asr: augmented-space recursion (default, also for ordered crystals). kspace: Brillouin-zone reference, ordered structures only (internal test tool)",
+          "default": "asr",
+          "enum": [
+            "asr",
+            "kspace"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "structure": {
+      "type": "object",
+      "description": "Geometry (Hamiltonian-independent)",
+      "properties": {
+        "lattice": {
+          "type": "string",
+          "description": "Graph lattice sc, bcc or fcc; prototype b2, hex, hcp, nias; or cell (explicit vectors)",
+          "default": "bcc",
+          "enum": [
+            "sc",
+            "bcc",
+            "fcc",
+            "b2",
+            "hex",
+            "hcp",
+            "nias",
+            "cell"
+          ]
+        },
+        "alat": {
+          "type": "number",
+          "description": "Lattice constant of the graph lattice, Angstrom",
+          "exclusiveMinimum": 0
+        },
+        "c_over_a": {
+          "type": "number",
+          "description": "Hexagonal prototypes: c/a (required for hex and nias; hcp defaults to ideal)",
+          "exclusiveMinimum": 0
+        },
+        "coa": {
+          "type": "number",
+          "description": "Same as c_over_a",
+          "exclusiveMinimum": 0
+        },
+        "c": {
+          "type": "number",
+          "description": "Hexagonal prototypes: c in Angstrom instead of c_over_a",
+          "exclusiveMinimum": 0
+        },
+        "period": {
+          "type": "integer",
+          "description": "Decoration cell = period^3 conventional cubes",
+          "default": 1,
+          "minimum": 1
+        },
+        "centering": {
+          "type": "string",
+          "description": "Translations of the decoration cell applied to every position",
+          "default": "P",
+          "enum": [
+            "P",
+            "I",
+            "F"
+          ]
+        },
+        "vectors": {
+          "type": "array",
+          "description": "lattice = cell only: three lattice vectors in alat units",
+          "items": {
+            "type": "array",
+            "description": "Three numbers",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 3,
+            "maxItems": 3
+          },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "site_classes": {
+          "type": "boolean",
+          "description": "lattice = cell only: one potential per site instead of per species",
+          "default": false
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "alat"
+      ]
+    },
+    "species": {
+      "type": "array",
+      "description": "Atomic data (TB-LMTO-ASA)",
+      "items": {
+        "type": "object",
+        "description": "One species",
+        "properties": {
+          "symbol": {
+            "type": "string",
+            "description": "Label; matches species in [[sublattice]] / [[site]]"
+          },
+          "z": {
+            "type": "integer",
+            "description": "Atomic number; 0 is an empty sphere",
+            "minimum": 0
+          },
+          "nval": {
+            "type": "integer",
+            "description": "Valence electrons, 1 <= nval <= z; 0 with z = 0",
+            "minimum": 0
+          },
+          "konfig": {
+            "type": "array",
+            "description": "[ns, np, nd, nf] valence principal quantum numbers, e.g. [4, 4, 3, 4] for Fe",
+            "items": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "minItems": 4,
+            "maxItems": 4
+          },
+          "occupations": {
+            "type": "array",
+            "description": "[n_s, n_d] of the neutral-atom start, e.g. [2.0, 6.0] for Fe",
+            "items": {
+              "type": "number",
+              "minimum": 0
+            },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "spin_sign": {
+            "type": "integer",
+            "description": "Sign of the start polarisation of this species; 0 starts it unpolarised",
+            "default": 1,
+            "enum": [
+              -1,
+              0,
+              1
+            ]
+          },
+          "hubbard_u": {
+            "type": "number",
+            "description": "U of the d shell in eV; switches on DFT+U for this species",
+            "minimum": 0
+          },
+          "hubbard_j": {
+            "type": "number",
+            "description": "J in eV, 0 <= J <= U; needs hubbard_u",
+            "default": 0,
+            "minimum": 0
+          },
+          "hubbard_l": {
+            "type": "integer",
+            "description": "Shell of the correction; only 2 (d) is supported; needs hubbard_u",
+            "default": 2,
+            "enum": [
+              2
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "symbol",
+          "z",
+          "nval"
+        ]
+      }
+    },
+    "sublattice": {
+      "type": "array",
+      "description": "Sublattices, species and concentrations",
+      "items": {
+        "type": "object",
+        "description": "One sublattice",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Label",
+            "default": "S"
+          },
+          "positions": {
+            "type": "array",
+            "description": "Fractional coordinates of the decoration cell (optional for named prototypes)",
+            "items": {
+              "type": "array",
+              "description": "Three numbers",
+              "items": {
+                "type": "number"
+              },
+              "minItems": 3,
+              "maxItems": 3
+            }
+          },
+          "species": {
+            "type": "array",
+            "description": "Species symbols (each a [[species]]); no duplicates",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "uniqueItems": true
+          },
+          "concentrations": {
+            "type": "array",
+            "description": "Same length as species; each > 0; sum to 1 (may be omitted for one species)",
+            "items": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "minItems": 1
+          },
+          "radius": {
+            "type": "number",
+            "description": "ASA sphere radius of the sublattice in Bohr; on every sublattice or on none",
+            "exclusiveMinimum": 0
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "species"
+        ]
+      }
+    },
+    "site": {
+      "type": "array",
+      "description": "General cell, method = kspace only",
+      "items": {
+        "type": "object",
+        "description": "One site",
+        "properties": {
+          "position": {
+            "type": "array",
+            "description": "Cartesian position in alat units (method = kspace)",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 3,
+            "maxItems": 3
+          },
+          "species": {
+            "type": "string",
+            "description": "A [[species]] symbol"
+          },
+          "radius": {
+            "type": "number",
+            "description": "Sphere radius in Bohr; on every site or on none",
+            "exclusiveMinimum": 0
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "position",
+          "species"
+        ]
+      }
+    },
+    "scf": {
+      "type": "object",
+      "description": "Self-consistency",
+      "properties": {
+        "spin": {
+          "type": "integer",
+          "description": "1 non-magnetic, 2 collinear spin-polarised",
+          "default": 1,
+          "enum": [
+            1,
+            2
+          ]
+        },
+        "xc": {
+          "type": "string",
+          "description": "libxc functional name: vbh, vwn, pw, pwmod, pbe",
+          "default": "vbh"
+        },
+        "relativistic": {
+          "type": "boolean",
+          "description": "Scalar-relativistic radial solver",
+          "default": true
+        },
+        "zeta0": {
+          "type": "number",
+          "description": "Initial spin polarisation (seed); default 0.1, 0.4 for kspace",
+          "minimum": -1,
+          "maximum": 1
+        },
+        "mixing": {
+          "type": "number",
+          "description": "Anderson mixing parameter",
+          "default": 0.3,
+          "exclusiveMinimum": 0,
+          "maximum": 1
+        },
+        "tolerance": {
+          "type": "number",
+          "description": "Convergence of the potential, Ry; default 1e-5, 1e-6 for kspace",
+          "exclusiveMinimum": 0
+        },
+        "max_iterations": {
+          "type": "integer",
+          "description": "Iteration limit; default 60, 100 for kspace",
+          "minimum": 1
+        },
+        "mix_metric": {
+          "type": "string",
+          "description": "Weight of each entry in the Anderson metric",
+          "default": "radial",
+          "enum": [
+            "radial",
+            "valence"
+          ]
+        },
+        "step_limit": {
+          "type": "string",
+          "description": "Limit on one mixing step",
+          "default": "point",
+          "enum": [
+            "point",
+            "norm"
+          ]
+        },
+        "converge_enu": {
+          "type": "boolean",
+          "description": "Stop only when the E_nu residual is also below tolerance",
+          "default": false
+        },
+        "sim_beta": {
+          "type": "number",
+          "description": "asr only: hardness of the screened-impurity charge model, 0 <= beta < lattice maximum (about 1.39 on bcc)",
+          "default": 1.0,
+          "minimum": 0
+        },
+        "mixing_restart": {
+          "type": "number",
+          "description": "asr only: linear step after an Anderson restart; default = mixing",
+          "minimum": 0
+        },
+        "save_potential": {
+          "type": "string",
+          "description": "asr only: potential file written every iteration (relative to the input file)"
+        },
+        "start": {
+          "type": "string",
+          "description": "asr only: start potential; default endpoints if a sublattice holds two or more species, else atoms",
+          "enum": [
+            "atoms",
+            "endpoints"
+          ]
+        },
+        "start_potential": {
+          "type": "string",
+          "description": "asr only: start from a saved potential file (excludes start)"
+        }
+      },
+      "additionalProperties": false
+    },
+    "asr": {
+      "type": "object",
+      "description": "Recursion, contour, route, diagnostics",
+      "properties": {
+        "levels": {
+          "type": "integer",
+          "description": "Recursion depth",
+          "default": 4,
+          "minimum": 2
+        },
+        "recursion_steps": {
+          "type": "integer",
+          "description": "Lanczos steps; 0 = levels, otherwise >= levels",
+          "default": 0,
+          "minimum": 0
+        },
+        "rank": {
+          "type": "integer",
+          "description": "Maximum number of simultaneously flipped sites in an augmented-space state",
+          "default": 1,
+          "minimum": 0
+        },
+        "supercell": {
+          "type": "integer",
+          "description": "Read and ignored (earlier versions)"
+        },
+        "flip_radius": {
+          "type": "number",
+          "description": "Only sites within this distance may flip",
+          "default": 99
+        },
+        "cluster_radius": {
+          "type": "number",
+          "description": "Real-space cluster of the structure constants, in graph alat units",
+          "default": 1.2,
+          "exclusiveMinimum": 0
+        },
+        "inversion_radius": {
+          "type": "number",
+          "description": "Cluster for their inversion in alat; 0 keeps cluster_radius",
+          "default": 0.0,
+          "minimum": 0
+        },
+        "contour_points": {
+          "type": "integer",
+          "description": "Gauss-Legendre nodes on the complex-energy contour",
+          "default": 32,
+          "minimum": 1
+        },
+        "fermi_kt": {
+          "type": "number",
+          "description": "Electronic temperature, Ry; about 0.008 for energy differences",
+          "default": 0.001,
+          "minimum": 0
+        },
+        "fermi_poles": {
+          "type": "integer",
+          "description": "Matsubara poles enclosed; 0 = automatic",
+          "default": 0,
+          "minimum": 0,
+          "maximum": 200
+        },
+        "ed_terminator": {
+          "type": "string",
+          "description": "Tail of each chain; keep hull",
+          "default": "hull",
+          "enum": [
+            "hull",
+            "bp",
+            "avg2",
+            "gap",
+            "exact"
+          ]
+        },
+        "depth_tol": {
+          "type": "number",
+          "description": "A chain stops early when G changes by less than this",
+          "default": 1e-05,
+          "minimum": 0
+        },
+        "chain_tol": {
+          "type": "number",
+          "description": "Route ed3: stop each contour chain on the change of its share; 0 = off",
+          "default": 0,
+          "minimum": 0
+        },
+        "ed_metric": {
+          "type": "string",
+          "description": "Route ed3: scale of the chains",
+          "default": "central",
+          "enum": [
+            "central",
+            "sublattice",
+            "gamma"
+          ]
+        },
+        "route": {
+          "type": "string",
+          "description": "edc: AMscf energy-dependent H(2); ed3: full generalised ASA problem",
+          "default": "edc",
+          "enum": [
+            "edc",
+            "ed3"
+          ]
+        },
+        "energy_block": {
+          "type": "integer",
+          "description": "Contour energies per chain block; 0 = one chain per energy",
+          "default": 0,
+          "minimum": 0
+        },
+        "ef_linear_max": {
+          "type": "number",
+          "description": "Ry; E_F steps up to this size are taken to first order; 0 = off",
+          "default": 0,
+          "minimum": 0
+        },
+        "ef_scan": {
+          "type": "integer",
+          "description": "Diagnostic: scan N(E) on 2*ef_scan+1 energies, then stop",
+          "default": 0,
+          "minimum": 0
+        },
+        "ef_scan_step": {
+          "type": "number",
+          "description": "Energy step (Ry) for ef_scan",
+          "default": 2e-05,
+          "exclusiveMinimum": 0
+        },
+        "ef_scan_center": {
+          "type": "number",
+          "description": "Centre energy (Ry) for ef_scan"
+        },
+        "ef_scan_dump": {
+          "type": "string",
+          "description": "Diagnostic: dump N(E) at the start potential to this file, then stop"
+        },
+        "alpha_scale": {
+          "type": "number",
+          "description": "Multiply the screening constants by this factor",
+          "default": 1,
+          "exclusiveMinimum": 0
+        },
+        "common_alpha": {
+          "type": "boolean",
+          "description": "Diagnostic: one standard set of screening constants on every sphere",
+          "default": false
+        },
+        "depth_check": {
+          "type": "boolean",
+          "description": "After the last iteration evaluate the energy with chains cut by 4 and 8 steps",
+          "default": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "kspace": {
+      "type": "object",
+      "description": "Brillouin-zone reference (method = kspace)",
+      "properties": {
+        "nk": {
+          "type": "integer",
+          "description": "SCF k mesh nk^3",
+          "default": 12,
+          "minimum": 4
+        },
+        "bz": {
+          "type": "string",
+          "description": "tetra: linear tetrahedron method; gauss: Gaussian smearing",
+          "default": "tetra",
+          "enum": [
+            "tetra",
+            "gauss"
+          ]
+        },
+        "smear": {
+          "type": "number",
+          "description": "Gaussian width, Ry (bz = gauss)",
+          "default": 0.01,
+          "exclusiveMinimum": 0
+        },
+        "sigma": {
+          "type": "number",
+          "description": "Hard-core screening radius of the alpha representation",
+          "default": 0.7,
+          "exclusiveMinimum": 0
+        },
+        "trace": {
+          "type": "boolean",
+          "description": "Verbose iteration trace",
+          "default": false
+        },
+        "dos_nk": {
+          "type": "integer",
+          "description": "k mesh of the DOS",
+          "default": 24,
+          "minimum": 1
+        },
+        "sphere_ratio": {
+          "type": "number",
+          "description": "B2 only: sphere-radius ratio rA/rB",
+          "default": 1,
+          "exclusiveMinimum": 0
+        },
+        "second_order": {
+          "type": "boolean",
+          "description": "Use the orthogonal H(2) instead of the full generalised ASA problem",
+          "default": false
+        },
+        "alpha_scale": {
+          "type": "number",
+          "description": "Multiply the screening constants by this factor",
+          "default": 1,
+          "exclusiveMinimum": 0
+        },
+        "std_alpha": {
+          "type": "boolean",
+          "description": "Use the standard alpha set of the recursion",
+          "default": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "dos": {
+      "type": "object",
+      "description": "Energy window",
+      "properties": {
+        "emin": {
+          "type": "number",
+          "description": "Energy window start, Ry",
+          "default": -1.0
+        },
+        "emax": {
+          "type": "number",
+          "description": "Energy window end, Ry; > emin",
+          "default": 1.0
+        },
+        "npoints": {
+          "type": "integer",
+          "description": "Grid points; default 401, 801 for kspace",
+          "minimum": 2
+        },
+        "eta": {
+          "type": "number",
+          "description": "Imaginary part of the energy (recursion) or Gaussian smearing (kspace); default 0.02, 0.01 for kspace",
+          "exclusiveMinimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "output": {
+      "type": "object",
+      "description": "Output files",
+      "properties": {
+        "dos_file": {
+          "type": "string",
+          "description": "DOS table",
+          "default": "dos.dat"
+        },
+        "out_file": {
+          "type": "string",
+          "description": "Report",
+          "default": "asr.out"
+        },
+        "params_file": {
+          "type": "string",
+          "description": "Potential parameters; method = kspace only",
+          "default": "params.dat"
+        }
+      },
+      "additionalProperties": false
+    },
+    "sro": {
+      "type": "array",
+      "description": "First-shell short-range order",
+      "items": {
+        "type": "object",
+        "description": "One SRO block",
+        "properties": {
+          "sublattices": {
+            "type": "array",
+            "description": "Sublattice names; optional with one sublattice",
+            "items": {
+              "type": "string"
+            }
+          },
+          "shell": {
+            "type": "integer",
+            "description": "Only the first shell (1) is implemented",
+            "default": 1,
+            "enum": [
+              1
+            ]
+          },
+          "pairs": {
+            "type": "array",
+            "description": "[[species_a, species_b, alpha], ...]; alpha > 0 avoids contact, alpha < 0 orders",
+            "items": {
+              "type": "array",
+              "minItems": 3,
+              "maxItems": 3
+            }
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "pairs"
+        ]
+      }
+    },
+    "spectral": {
+      "type": "object",
+      "description": "Bloch spectral function A(k,E)",
+      "properties": {
+        "kpath": {
+          "type": "array",
+          "description": "Corners of the path, Cartesian, units 2 pi / a of the graph lattice",
+          "items": {
+            "type": "array",
+            "description": "Three numbers",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 3,
+            "maxItems": 3
+          },
+          "minItems": 2
+        },
+        "labels": {
+          "type": "array",
+          "description": "One label per corner",
+          "items": {
+            "type": "string"
+          }
+        },
+        "nk": {
+          "type": "integer",
+          "description": "Points per segment",
+          "default": 30,
+          "minimum": 1
+        },
+        "emin": {
+          "type": "number",
+          "description": "Energy window start, Ry; default that of [dos]"
+        },
+        "emax": {
+          "type": "number",
+          "description": "Energy window end, Ry; default that of [dos]"
+        },
+        "npoints": {
+          "type": "integer",
+          "description": "Energies",
+          "default": 201,
+          "minimum": 2
+        },
+        "eta": {
+          "type": "number",
+          "description": "Imaginary part of the energy, Ry",
+          "default": 0.01,
+          "exclusiveMinimum": 0
+        },
+        "rmax": {
+          "type": "number",
+          "description": "Largest displacement in the Fourier sum, units of a",
+          "default": 2.0,
+          "exclusiveMinimum": 0
+        },
+        "window": {
+          "type": "string",
+          "description": "Weight of each displacement: ball (A >= 0) or sharp",
+          "default": "ball",
+          "enum": [
+            "ball",
+            "sharp"
+          ]
+        },
+        "steps": {
+          "type": "integer",
+          "description": "Length of the spectral chains; default recursion_steps",
+          "minimum": 1
+        },
+        "file": {
+          "type": "string",
+          "description": "Output table",
+          "default": "spectral.dat"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "kpath"
+      ]
+    },
+    "epi": {
+      "type": "object",
+      "description": "Effective pair interactions",
+      "properties": {
+        "shells": {
+          "type": "integer",
+          "description": "Coordination shells per sublattice; 0 switches the calculation off",
+          "default": 0,
+          "minimum": 0
+        },
+        "lambda_points": {
+          "type": "integer",
+          "description": "Gauss-Legendre nodes of the species path",
+          "default": 4,
+          "minimum": 1
+        },
+        "symmetric": {
+          "type": "boolean",
+          "description": "One sublattice: compute U(c,s) with s >= c only",
+          "default": false
+        },
+        "file": {
+          "type": "string",
+          "description": "Pair tables (TOML)",
+          "default": "epi.toml"
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}
