@@ -33,5 +33,5 @@ Diagnostics:
     (measured: 19.35 electrons at 6 mRy against 19.11 at 1.5 mRy for B2 FeCu).
     Prefer `bz = "tetra"`.
 
-`[scf]` keys `sim_beta`, `start_potential`, `save_potential`, `mixing_restart` and
+`[scf]` keys `sim_beta`, `start`, `start_potential`, `save_potential`, `mixing_restart` and
 `[asr]` are rejected with `method = "kspace"`.

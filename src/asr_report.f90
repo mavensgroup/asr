@@ -220,6 +220,7 @@ module asr_report
     real(dp) :: denumax = 0.08_dp
     real(dp) :: tol = 1.0e-5_dp
     character(len=8) :: mix_metric = 'radial', step_limit = 'point'
+    character(len=16) :: start = ''                    !! start potential: atoms, endpoints, file ('' = not reported)
     logical :: converge_enu = .false.
 
     ! Structure
@@ -603,6 +604,14 @@ contains
         call wline(u, line)
       end if
     end if
+    select case (trim(r%start))
+    case ('endpoints')
+      call wline(u, ' start potential    : end members (one ordered SCF per species of each disordered sublattice)')
+    case ('atoms')
+      call wline(u, ' start potential    : superposed free atoms')
+    case ('file')
+      call wline(u, ' start potential    : start_potential file')
+    end select
     write (line, '(a,a,a,i0)') ' mixing             : Anderson, beta ', trim(ftoa(r%mix_beta, 3)), ', history ', r%mix_history
     call wline(u, line)
     write (line, '(a,a,a,a,a)') '                      step limits ', trim(ftoa(r%dvmax, 2)), ' Ry (V), ', trim(ftoa(r%denumax, 2)), &
