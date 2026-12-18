@@ -133,6 +133,7 @@ generalised ASA problem of the SCF.
 | `shells` | `0` | Coordination shells per sublattice. `0` switches the calculation off |
 | `lambda_points` | `4` | Gauss–Legendre nodes of the species path |
 | `symmetric` | `false` | `true`: on one sublattice only \(U(c,s)\) with \(s\ge c\) is computed, and \(U(s,c)=U(c,s)\) is copied |
+| `mu_derivative` | `false` | `true`: also \(\partial U_\mathrm{band}/\partial\mu\), the input of the Fermi-level shift of a state with short-range order. Needs `fermi_kt > 0` |
 | `file` | `epi.toml` | Pair tables (TOML) |
 
 The run computes the pair table \(U(c,s)\) for every pair type after the SCF.
@@ -197,3 +198,29 @@ shell. Use MPI for alloys with four or more species. Three settings reduce the c
 
 `epi.toml` holds one `[[pair]]` table per pair type, energies in Ry. Any Monte Carlo
 code of the pair model \(E=\sum_{i<j}U(s_i,s_j)\) can read it.
+
+**Fermi-level shift (`mu_derivative = true`).** The table \(U\) belongs to the
+random alloy at its chemical potential \(\mu\). Short-range order changes the
+number of electrons at fixed \(\mu\). At fixed electron count \(\mu\) therefore
+moves, and the pair interactions move with it. The grand potential is linear in the
+configuration probabilities. A pair type with pair probabilities
+\(P(c,s)=x_c y_s\,[1-\alpha(c,s)]\) changes the electron count per site at fixed
+\(\mu\) by
+
+\[
+\Delta N = m\sum_{c,s} x_c\,y_s\,\alpha(c,s)\,\frac{\partial U(c,s)}{\partial\mu}.
+\]
+
+\(m\) is the number of such pairs per site. It is \(fz/2\) on one sublattice and
+\(fz\) between two sublattices, with \(f\) the site fraction of the origin's
+sublattice and \(z\) the multiplicity. The chemical potential at fixed electron
+count moves by \(\Delta\mu=-\sum\Delta N/D_T\), summed over the pair types.
+\(D_T\) is the thermal DOS per site at \(E_F\). To first order in \(\alpha\) the
+pair interaction of the ordered state is then \(U+(\partial U/\partial\mu)\,\Delta\mu\),
+plus the terms of the correlated medium at fixed \(\mu\). These further terms are not
+computed. For a binary alloy on one sublattice,
+\(\Delta\mu=\tfrac{z}{2}\,x(1-x)\,\alpha\,(\partial U/\partial\mu)/D_T\).
+The derivative uses the thermal window of \(D_T\): 48 energies on a line and two per
+Matsubara pole. With the default `contour_points` this adds about two thirds to the
+cost of the pair tables. `epi.toml` then
+holds `du_band_dmu` for every pair type and `thermal_dos` and `fermi_kt` in its header.

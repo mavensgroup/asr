@@ -82,14 +82,18 @@ program test_run_input
   call read_run_input(f, inp, msg)
   call check(index(msg, '[spectral] is read with method = "asr" only') > 0, '[spectral] with method = kspace rejected')
   ! [epi]
-  call put(bccfe//'[epi]'//nl//'shells = 2'//nl//'lambda_points = 6'//nl//'file = "pairs.toml"'//nl//'symmetric = true'//nl)
+  call put(bccfe//'[epi]'//nl//'shells = 2'//nl//'lambda_points = 6'//nl//'file = "pairs.toml"'//nl//'symmetric = true'//nl// &
+           'mu_derivative = true'//nl)
   call read_run_input(f, inp, msg)
   call check(len(msg) == 0 .and. inp%ci%epi_shells == 2 .and. inp%ci%epi_nlam == 6 .and. inp%epi_file == 'pairs.toml' &
-             .and. inp%ci%epi_sym, '[epi] read')
+             .and. inp%ci%epi_sym .and. inp%ci%epi_dmu, '[epi] read')
+  call put(bccfe//'[asr]'//nl//'fermi_kt = 0.0'//nl//'[epi]'//nl//'shells = 1'//nl//'mu_derivative = true'//nl)
+  call read_run_input(f, inp, msg)
+  call check(index(msg, 'mu_derivative needs [asr] fermi_kt > 0') > 0, '[epi] mu_derivative without a Fermi temperature rejected')
   call put(bccfe)
   call read_run_input(f, inp, msg)
-  call check(inp%ci%epi_shells == 0 .and. inp%ci%epi_nlam == 4 .and. inp%epi_file == 'epi.toml' .and. .not. inp%ci%epi_sym, &
-             '[epi] defaults: off, 4 path points, both halves of the table')
+  call check(inp%ci%epi_shells == 0 .and. inp%ci%epi_nlam == 4 .and. inp%epi_file == 'epi.toml' .and. .not. inp%ci%epi_sym &
+             .and. .not. inp%ci%epi_dmu, '[epi] defaults: off, 4 path points, both halves of the table, no dU/dmu')
   call put(bccfe//'[epi]'//nl//'shels = 2'//nl)
   call read_run_input(f, inp, msg)
   call check(index(msg, 'unknown key') > 0, 'typo in [epi] rejected')

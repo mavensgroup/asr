@@ -136,6 +136,7 @@ module asr_class_scf
     integer :: epi_shells = 0                          !! effective pair interactions (asr_epi) on this many shells after the SCF; 0: off
     integer :: epi_nlam = 4                            !! Gauss-Legendre nodes of the species path
     logical :: epi_sym = .false.                       !! one sublattice: compute U(c, s) for s >= c only, U(s, c) = U(c, s)
+    logical :: epi_dmu = .false.                       !! also dU_band/dmu on the thermal window (Fermi-level shift of SRO, asr_epi)
     type(spectral_input_t) :: spectral                 !! Bloch spectral function after the SCF (asr_spectral; route edc)
   end type class_scf_input_t
 
@@ -1694,8 +1695,9 @@ contains
       logical, allocatable :: flip(:)
       real(dp), allocatable :: pd(:, :, :), chi(:, :), xl(:), wl(:), db(:), rvs(:, :), gr(:), wr(:)
       complex(dp), allocatable :: zq(:), wq(:), tz(:, :, :, :, :, :), zb(:), wb(:), tb(:, :, :, :, :, :)
+      complex(dp), allocatable :: zd(:), wd(:), td(:, :, :, :, :, :)
       real(dp) :: vec(9, 9), tailmax, ebot, dls, dl0, acc, dtol
-      integer :: lo(9), kp, k2, ip, nq, n1, n2, nlam, ntab, c, s, il, gg, ia, j, jsite, nfr, nbe
+      integer :: lo(9), kp, k2, ip, nq, n1, n2, nlam, ntab, c, s, il, gg, ia, j, jsite, nfr, nbe, nd, npl
       character(len=:), allocatable :: emsg
       integer, parameter :: nba = 16, nbv = 4
       nlam = inp%epi_nlam
@@ -1709,6 +1711,14 @@ contains
       call contour(ef, zq, wq, nq)
       ebot = enu_low() - inp%ebot_offset
       call contour_nodes_closed(ebot - 3.0_dp, ebot, 0.05_dp, nba, nbv, zb, wb)
+      ! dU/dmu (asr_epi header): the thermal window of D_T (the input reader requires fermi_kt > 0)
+      nd = 0
+      if (inp%epi_dmu .and. inp%fermi_kt > 0.0_dp) then
+        npl = fermi_npole(inp%fermi_kt); if (inp%fermi_poles > 0) npl = inp%fermi_poles
+        nd = fermi_dos_nodes_count(npl, 48)
+        allocate (zd(nd), wd(nd))
+        call contour_nodes_fermi_dos(ef, inp%fermi_kt, npl, 48, zd, wd)
+      end if
       ! drive deviations of the charge-excess model: the SRO drive itself, or dq / G00 in the random alloy
       if (res%uform) then
         db = ucur
@@ -1755,8 +1765,8 @@ contains
           call augcls_freeze_any(pop, jsite, mdl%spc(1, k2), nfr)
           if (nfr == 0) print '(a,i0,a)', '  WARNING: effective pair interactions, shell ', prs(ip)%shell, &
             ': the partner site is outside the node set (increase [asr] levels); this pair table is zero'
-          allocate (tz(nq, 9, nsp, n2, nlam, n1), tb(nba + nbv, 9, nsp, 1, nlam, n1))
-          tz = (0.0_dp, 0.0_dp); tb = (0.0_dp, 0.0_dp); tailmax = 0.0_dp
+          allocate (tz(nq, 9, nsp, n2, nlam, n1), tb(nba + nbv, 9, nsp, 1, nlam, n1), td(max(nd, 1), 9, nsp, n2, nlam, n1))
+          tz = (0.0_dp, 0.0_dp); tb = (0.0_dp, 0.0_dp); td = (0.0_dp, 0.0_dp); tailmax = 0.0_dp
           ! energies per chain block ([asr] energy_block, as in chain_greens): the same on every thread, one thread's block
           ! work space (10 vectors per member) below 400 MB
           nbe = 0
@@ -1765,10 +1775,12 @@ contains
           !$omp parallel
           call epi_worker(pop, mp, par, kp, k2, jsite, vec, chi, lo, zq(1:nq), xl, n2, .false., min(nbe, nq), tz, tailmax)
           call epi_worker(pop, mp, par, kp, k2, jsite, vec, chi, lo, zb, xl, 1, .true., min(nbe, nba + nbv), tb, tailmax)
+          if (nd > 0) call epi_worker(pop, mp, par, kp, k2, jsite, vec, chi, lo, zd, xl, n2, .false., min(nbe, nd), td, tailmax)
           !$omp end parallel
           chain_vec_par = .true.
           if (par_size() > 1) then
             call par_sum_z(tz, size(tz)); call par_sum_z(tb, size(tb))
+            if (nd > 0) call par_sum_z(td, size(td))
           end if
           ntab = ntab + 1
           tab = [tab, epi_table_t()]
@@ -1777,6 +1789,7 @@ contains
             t%vec = prs(ip)%vec; t%orbit = prs(ip)%orbit; t%rvec = prs(ip)%rvec; t%rorbit = prs(ip)%rorbit
             t%dist = norm2(rvs(:, ip)); t%wr = wr(ip); t%tail = tailmax
             allocate (t%uband(n1, n2), t%ues(n1, n2)); t%uband = 0.0_dp; t%ues = 0.0_dp
+            if (nd > 0) then; allocate (t%dudmu(n1, n2)); t%dudmu = 0.0_dp; end if
             do c = 2, n1
               do il = 1, nlam
                 dl0 = 0.0_dp
@@ -1789,6 +1802,18 @@ contains
                   if (s == 1) dl0 = dls
                   t%uband(c, s) = t%uband(c, s) + wl(il) * (dls - dl0)
                 end do
+                if (nd > 0) then                             ! the same path integral on the thermal window: dU/dmu
+                  dl0 = 0.0_dp
+                  do s = 1, n2
+                    if (epi_skip(inp%epi_sym, kp == k2, c, s)) cycle
+                    dls = 0.0_dp
+                    do gg = 1, nsp; do ia = 1, 9; do j = 1, nd
+                      dls = dls - fs * aimag(wd(j) * td(j, ia, gg, s, il, c)) / pi
+                    end do; end do; end do
+                    if (s == 1) dl0 = dls
+                    t%dudmu(c, s) = t%dudmu(c, s) + wl(il) * (dls - dl0)
+                  end do
+                end if
                 acc = 0.0_dp                                 ! weight of the path site below the contour bottom
                 do gg = 1, nsp; do ia = 1, 9; do j = 1, nba + nbv
                   acc = acc - fs * aimag(wb(j) * tb(j, ia, gg, 1, il, c)) / pi
@@ -1800,6 +1825,7 @@ contains
               end do
             end do
             if (inp%epi_sym .and. kp == k2) call epi_mirror(t%uband)
+            if (inp%epi_sym .and. kp == k2 .and. nd > 0) call epi_mirror(t%dudmu)
             if (vb) then
               if (maxval(abs(2.0_dp * t%rvec - real(t%vec, dp))) < 1.0e-6_dp) then
                 print '(a,i0,a,i0,a,i0,a,3i3,a,f8.4,a,i0,a,i0,a,i0,a,i0,a,es9.2)', &
@@ -1815,10 +1841,11 @@ contains
               do c = 2, n1
                 print '(a,i0,a,*(f10.4))', '    U(', c, ', s) band (mRy), s = 2..:', 1.0e3_dp * t%uband(c, 2:n2)
                 print '(a,i0,a,*(f10.4))', '    U(', c, ', s) screened Coulomb (mRy):', 1.0e3_dp * t%ues(c, 2:n2)
+                if (nd > 0) print '(a,i0,a,*(f10.5))', '    dU(', c, ', s)/dmu band (mRy/mRy):', t%dudmu(c, 2:n2)
               end do
             end if
           end associate
-          deallocate (tz, tb); call augcls_free(pop)              ! the node tables are pointers (asr_augcls)
+          deallocate (tz, tb, td); call augcls_free(pop)              ! the node tables are pointers (asr_augcls)
         end do
         deallocate (rvs, gr, wr)
       end do

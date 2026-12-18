@@ -562,13 +562,18 @@ contains
 
     if (kspace .and. table%has_key('epi')) then; msg = '[epi] is read with method = "asr" only'; return; end if
     call section(table, 'epi', child)
-    call check_keys(child, ['shells       ', 'lambda_points', 'file         ', 'symmetric    '], '[epi]', msg); if (len(msg) > 0) return
+    call check_keys(child, ['shells       ', 'lambda_points', 'file         ', 'symmetric    ', 'mu_derivative'], '[epi]', msg)
+    if (len(msg) > 0) return
     call get_value(child, 'symmetric', inp%ci%epi_sym, .false.)
+    call get_value(child, 'mu_derivative', inp%ci%epi_dmu, .false.)
     call get_value(child, 'shells', inp%ci%epi_shells, 0)
     call get_value(child, 'lambda_points', inp%ci%epi_nlam, 4)
     call get_value(child, 'file', inp%epi_file, 'epi.toml')
     if (inp%ci%epi_shells < 0 .or. inp%ci%epi_shells > 20) then; msg = '[epi] shells must be 0 (off) .. 20'; return; end if
     if (inp%ci%epi_nlam < 1 .or. inp%ci%epi_nlam > 32) then; msg = '[epi] lambda_points must be 1 .. 32'; return; end if
+    if (inp%ci%epi_dmu .and. inp%ci%fermi_kt <= 0.0_dp) then
+      msg = '[epi] mu_derivative needs [asr] fermi_kt > 0 (thermal window and thermal DOS)'; return
+    end if
 
     call section(table, 'kspace', child)
     call check_keys(child, ['nk          ', 'bz          ', 'smear       ', 'sigma       ', 'trace       ', 'dos_nk      ', &
@@ -1406,6 +1411,8 @@ contains
     write (u, '(a,a)') 'converged = ', trim(merge('true ', 'false', res%converged))
     write (u, '(a,i0)') 'lambda_points = ', inp%ci%epi_nlam
     write (u, '(a,a)') 'symmetric = ', trim(merge('true ', 'false', inp%ci%epi_sym))
+    write (u, '(a,es22.14)') 'fermi_kt = ', inp%ci%fermi_kt
+    write (u, '(a,es22.14)') 'thermal_dos = ', res%dos_thermal
     do kap = 1, inp%ci%st%nlabel
       write (u, '(/,a)') '[[sublattice]]'
       write (u, '(a,a,a)') 'name = "', trim(inp%subname(kap)), '"'
@@ -1473,6 +1480,13 @@ contains
           write (u, '(a,*(es22.14,a))') '  [', (t%ues(c, s), merge(', ', '],', s < n2), s=1, n2)
         end do
         write (u, '(a)') ']'
+        if (allocated(t%dudmu)) then
+          write (u, '(a)') 'du_band_dmu = ['
+          do c = 1, n1
+            write (u, '(a,*(es22.14,a))') '  [', (t%dudmu(c, s), merge(', ', '],', s < n2), s=1, n2)
+          end do
+          write (u, '(a)') ']'
+        end if
       end associate
     end do
     close (u)
@@ -1783,6 +1797,7 @@ contains
       if (size(res%epi) > 0) rep%epi%file = inp%epi_file
       rep%epi%nlam = inp%ci%epi_nlam; rep%epi%eblock = inp%ci%eblock; rep%epi%sym = inp%ci%epi_sym
       rep%epi%wbelow = res%epi_wbelow; rep%epi%below_ok = res%epi_wbelow < wbelow_tol
+      rep%epi%dmu = inp%ci%epi_dmu; rep%epi%dos_t = res%dos_thermal
       allocate (rep%epi%pair(size(res%epi)))
       do i = 1, size(res%epi)
         associate (t => res%epi(i), q => rep%epi%pair(i))
@@ -1790,6 +1805,7 @@ contains
           q%shell = t%shell; q%mult = t%mult; q%nop = t%nop; q%nodes = t%nodes; q%vec = t%vec; q%rvec = t%rvec
           q%dist = t%dist; q%wr = t%wr; q%tail = t%tail
           q%uband = t%uband; q%ues = t%ues
+          if (allocated(t%dudmu)) q%dudmu = t%dudmu
           allocate (q%spec1(size(t%uband, 1)), q%spec2(size(t%uband, 2)))
           do j = 1, size(q%spec1); q%spec1(j) = inp%species(inp%ci%spc(j, t%kap))%symbol; end do
           do j = 1, size(q%spec2); q%spec2(j) = inp%species(inp%ci%spc(j, t%kap2))%symbol; end do
