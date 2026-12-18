@@ -562,7 +562,8 @@ contains
 
     if (kspace .and. table%has_key('epi')) then; msg = '[epi] is read with method = "asr" only'; return; end if
     call section(table, 'epi', child)
-    call check_keys(child, ['shells       ', 'lambda_points', 'file         ', 'symmetric    ', 'mu_derivative'], '[epi]', msg)
+    call check_keys(child, ['shells       ', 'lambda_points', 'file         ', 'symmetric    ', 'mu_derivative', 'medium       ', &
+                            'sro          '], '[epi]', msg)
     if (len(msg) > 0) return
     call get_value(child, 'symmetric', inp%ci%epi_sym, .false.)
     call get_value(child, 'mu_derivative', inp%ci%epi_dmu, .false.)
@@ -574,6 +575,7 @@ contains
     if (inp%ci%epi_dmu .and. inp%ci%fermi_kt <= 0.0_dp) then
       msg = '[epi] mu_derivative needs [asr] fermi_kt > 0 (thermal window and thermal DOS)'; return
     end if
+    call read_epi_medium(child, inp, msg); if (len(msg) > 0) return
 
     call section(table, 'kspace', child)
     call check_keys(child, ['nk          ', 'bz          ', 'smear       ', 'sigma       ', 'trace       ', 'dos_nk      ', &
@@ -741,91 +743,144 @@ contains
     spec%hub_ueff = hubbard_ueff_ry(spec%hub_u_ev, spec%hub_j_ev)
   end subroutine read_hubbard
 
-  !> [[sro]] entries: sublattices = ["A", "B"] (optional with one sublattice), shell = 1, pairs = [["Fe", "Ni", alpha], ...].
-  !> One sublattice: symmetric off-diagonal Warren-Cowley parameters, the diagonal is derived.  Two sublattices: pair [a, b, alpha]
-  !> is species a on the first, b on the second; unset pairs are 0 and both marginals must vanish (asr_sro).  Fills
+  !> [[sro]] entries (read_sro_list): first-shell short-range order of the SCF.  One sublattice: symmetric off-diagonal
+  !> Warren-Cowley parameters, the diagonal is derived.  Two sublattices: both marginals must vanish (asr_sro).  Fills
   !> inp%ci%sro_cond for every sublattice pair (alpha = 0 where no entry).
   subroutine read_sro(table, inp, msg)
     type(toml_table), intent(inout) :: table
     type(run_input_t), intent(inout) :: inp
     character(len=:), allocatable, intent(out) :: msg
-    type(toml_array), pointer :: arr, ka, kb
+    type(toml_array), pointer :: arr
+    logical, allocatable :: given(:, :, :)
+    real(dp), allocatable :: cond(:, :, :, :, :)
+    msg = ''
+    call get_value(table, 'sro', arr, requested=.false.)
+    if (.not. associated(arr)) then; msg = '[[sro]] must be an array of tables'; return; end if
+    call read_sro_list(arr, '[[sro]]', 1, inp, cond, given, msg); if (len(msg) > 0) return
+    inp%ci%sro = .true.
+    inp%ci%sro_cond = cond(:, :, :, :, 1)
+  end subroutine read_sro
+
+  !> [epi] medium = "random" | "correlated": the configurations of the sites around the pair.  "correlated" takes the
+  !> Warren-Cowley parameters of [[epi.sro]] (any shell), or of [[sro]] if there are none, and needs [asr] rank = 1.
+  subroutine read_epi_medium(child, inp, msg)
+    type(toml_table), intent(inout) :: child
+    type(run_input_t), intent(inout) :: inp
+    character(len=:), allocatable, intent(out) :: msg
+    type(toml_array), pointer :: arr
+    character(len=:), allocatable :: str
+    msg = ''
+    call get_value(child, 'medium', str, 'random')
+    if (str /= 'random' .and. str /= 'correlated') then; msg = '[epi] medium must be "random" or "correlated"'; return; end if
+    inp%ci%epi_corr = str == 'correlated'
+    if (.not. inp%ci%epi_corr) then
+      if (child%has_key('sro')) msg = '[[epi.sro]] needs [epi] medium = "correlated"'
+      return
+    end if
+    if (inp%ci%maxrank /= 1) then; msg = '[epi] medium = "correlated" needs [asr] rank = 1'; return; end if
+    if (child%has_key('sro')) then
+      nullify (arr); call get_value(child, 'sro', arr, requested=.false.)
+      if (.not. associated(arr)) then; msg = '[[epi.sro]] must be an array of tables'; return; end if
+      call read_sro_list(arr, '[[epi.sro]]', 20, inp, inp%ci%epi_cond, inp%ci%epi_given, msg)
+    else if (inp%ci%sro) then
+      inp%ci%epi_cond = reshape(inp%ci%sro_cond, [shape(inp%ci%sro_cond), 1])
+      allocate (inp%ci%epi_given(size(inp%ci%nsc), size(inp%ci%nsc), 1)); inp%ci%epi_given = .true.
+    else
+      msg = '[epi] medium = "correlated" needs [[epi.sro]] or [[sro]]'
+    end if
+  end subroutine read_epi_medium
+
+  !> Entries of [[sro]] or [[epi.sro]] (label): sublattices = ["A", "B"] (optional with one sublattice), shell = 1 .. maxsh,
+  !> pairs = [["Fe", "Ni", alpha], ...].  One sublattice: unlike pairs, symmetric; two sublattices: pair [a, b, alpha] is
+  !> species a on the first, b on the second, and unset pairs are 0.  cond(k, k', kappa, kappa', shell): the conditional
+  !> probabilities of asr_sro (the concentrations where no entry is given); given(kappa, kappa', shell): entries, as written.
+  subroutine read_sro_list(arr, label, maxsh, inp, cond, given, msg)
+    type(toml_array), intent(inout) :: arr
+    character(len=*), intent(in) :: label
+    integer, intent(in) :: maxsh
+    type(run_input_t), intent(in) :: inp
+    real(dp), allocatable, intent(out) :: cond(:, :, :, :, :)
+    logical, allocatable, intent(out) :: given(:, :, :)
+    character(len=:), allocatable, intent(out) :: msg
+    type(toml_array), pointer :: ka, kb
     type(toml_table), pointer :: sp
-    real(dp), allocatable :: alpha(:, :, :, :), cond(:, :)
-    logical, allocatable :: given(:, :), seen(:, :, :, :)
+    real(dp), allocatable :: alpha(:, :, :, :, :), cnd(:, :)
+    logical, allocatable :: seen(:, :, :, :, :)
     character(len=:), allocatable :: str
     integer :: nsub, nmax, i, j, k, ish, ks(2), kk(2), n1, n2
     real(dp) :: x
     msg = ''
     nsub = size(inp%ci%nsc); nmax = maxval(inp%ci%nsc)
-    allocate (alpha(nmax, nmax, nsub, nsub), given(nsub, nsub), seen(nmax, nmax, nsub, nsub))
-    alpha = 0.0_dp; given = .false.; seen = .false.
-    call get_value(table, 'sro', arr, requested=.false.)
-    if (.not. associated(arr)) then; msg = '[[sro]] must be an array of tables'; return; end if
+    allocate (alpha(nmax, nmax, nsub, nsub, maxsh), given(nsub, nsub, maxsh), seen(nmax, nmax, nsub, nsub, maxsh), &
+              cond(nmax, nmax, nsub, nsub, maxsh))
+    alpha = 0.0_dp; given = .false.; seen = .false.; cond = 0.0_dp
     do i = 1, len(arr)
       call get_value(arr, i, sp)
-      if (.not. associated(sp)) then; msg = '[[sro]] must be an array of tables'; return; end if
-      call check_keys(sp, ['sublattices', 'shell      ', 'pairs      '], '[[sro]]', msg); if (len(msg) > 0) return
+      if (.not. associated(sp)) then; msg = label//' must be an array of tables'; return; end if
+      call check_keys(sp, ['sublattices', 'shell      ', 'pairs      '], label, msg); if (len(msg) > 0) return
       call get_value(sp, 'shell', ish, 1)
-      if (ish /= 1) then; msg = '[[sro]] shell: only the first shell (1) is implemented'; return; end if
+      if (maxsh == 1 .and. ish /= 1) then; msg = label//' shell: only the first shell (1) is implemented'; return; end if
+      if (ish < 1 .or. ish > maxsh) then; msg = label//' shell is outside the allowed range'; return; end if
       nullify (ka); call get_value(sp, 'sublattices', ka, requested=.false.)
       if (associated(ka)) then
-        if (len(ka) /= 2) then; msg = '[[sro]] sublattices = ["A", "B"] (two names, may be equal)'; return; end if
+        if (len(ka) /= 2) then; msg = label//' sublattices = ["A", "B"] (two names, may be equal)'; return; end if
         do j = 1, 2
           call get_value(ka, j, str); ks(j) = 0
           do k = 1, nsub
             if (trim(inp%subname(k)) == str) ks(j) = k
           end do
-          if (ks(j) == 0) then; msg = '[[sro]] sublattices: '//str//' is not a [[sublattice]] name'; return; end if
+          if (ks(j) == 0) then; msg = label//' sublattices: '//str//' is not a [[sublattice]] name'; return; end if
         end do
       else
-        if (nsub /= 1) then; msg = '[[sro]] needs sublattices = ["A", "B"] when there are several sublattices'; return; end if
+        if (nsub /= 1) then; msg = label//' needs sublattices = ["A", "B"] when there are several sublattices'; return; end if
         ks = 1
       end if
-      if (given(ks(1), ks(2)) .or. given(ks(2), ks(1))) then; msg = '[[sro]] sublattice pair given twice'; return; end if
-      given(ks(1), ks(2)) = .true.
+      if (given(ks(1), ks(2), ish) .or. given(ks(2), ks(1), ish)) then; msg = label//' sublattice pair given twice'; return; end if
+      given(ks(1), ks(2), ish) = .true.
       nullify (ka); call get_value(sp, 'pairs', ka, requested=.false.)
-      if (.not. associated(ka)) then; msg = '[[sro]] needs pairs = [["A", "B", alpha], ...]'; return; end if
+      if (.not. associated(ka)) then; msg = label//' needs pairs = [["A", "B", alpha], ...]'; return; end if
       do j = 1, len(ka)
         nullify (kb); call get_value(ka, j, kb)
-        if (.not. associated(kb)) then; msg = '[[sro]] pairs must be [["A", "B", alpha], ...]'; return; end if
-        if (len(kb) /= 3) then; msg = '[[sro]] pairs must be [["A", "B", alpha], ...]'; return; end if
+        if (.not. associated(kb)) then; msg = label//' pairs must be [["A", "B", alpha], ...]'; return; end if
+        if (len(kb) /= 3) then; msg = label//' pairs must be [["A", "B", alpha], ...]'; return; end if
         do k = 1, 2
           call get_value(kb, k, str); kk(k) = 0
-          if (.not. allocated(str)) then; msg = '[[sro]] pairs must be [["A", "B", alpha], ...]'; return; end if
+          if (.not. allocated(str)) then; msg = label//' pairs must be [["A", "B", alpha], ...]'; return; end if
           do n1 = 1, inp%ci%nsc(ks(k))
             if (inp%species(inp%ci%spc(n1, ks(k)))%symbol == str) kk(k) = n1
           end do
-          if (kk(k) == 0) then; msg = '[[sro]] pair species '//str//' is not on sublattice '//trim(inp%subname(ks(k))); return; end if
+          if (kk(k) == 0) then; msg = label//' pair species '//str//' is not on sublattice '//trim(inp%subname(ks(k))); return; end if
         end do
         call get_value(kb, 3, x)
         if (ks(1) == ks(2) .and. kk(1) == kk(2)) then
-          msg = '[[sro]] alpha of a species with itself is derived (one sublattice); give the unlike pairs only'; return
+          msg = label//' alpha of a species with itself is derived (one sublattice); give the unlike pairs only'; return
         end if
-        if (seen(kk(1), kk(2), ks(1), ks(2))) then; msg = '[[sro]] pair given twice'; return; end if
-        alpha(kk(1), kk(2), ks(1), ks(2)) = x; alpha(kk(2), kk(1), ks(2), ks(1)) = x
-        seen(kk(1), kk(2), ks(1), ks(2)) = .true.; seen(kk(2), kk(1), ks(2), ks(1)) = .true.
+        if (seen(kk(1), kk(2), ks(1), ks(2), ish)) then; msg = label//' pair given twice'; return; end if
+        alpha(kk(1), kk(2), ks(1), ks(2), ish) = x; alpha(kk(2), kk(1), ks(2), ks(1), ish) = x
+        seen(kk(1), kk(2), ks(1), ks(2), ish) = .true.; seen(kk(2), kk(1), ks(2), ks(1), ish) = .true.
       end do
     end do
-    if (count([(given(k, k), k=1, nsub)]) > 1) then
-      msg = '[[sro]] same-sublattice SRO on more than one sublattice is not supported (screening uses one SRO shell)'; return
+    if (maxsh == 1) then                                   ! [[sro]]: the restrictions of the SCF model
+      if (count([(given(k, k, 1), k=1, nsub)]) > 1) then
+        msg = '[[sro]] same-sublattice SRO on more than one sublattice is not supported (screening uses one SRO shell)'; return
+      end if
+      if (count([(given(k, k, 1), k=1, nsub)]) == 1 .and. count(given) > 1) then
+        msg = '[[sro]] combining same-sublattice and inter-sublattice SRO is not supported (screening uses one SRO shell)'; return
+      end if
     end if
-    if (count([(given(k, k), k=1, nsub)]) == 1 .and. count(given) > 1) then
-      msg = '[[sro]] combining same-sublattice and inter-sublattice SRO is not supported (screening uses one SRO shell)'; return
-    end if
-    inp%ci%sro = .true.
-    allocate (inp%ci%sro_cond(nmax, nmax, nsub, nsub)); inp%ci%sro_cond = 0.0_dp
-    do i = 1, nsub
-      do j = 1, nsub
-        n1 = inp%ci%nsc(i); n2 = inp%ci%nsc(j)
-        call sro_conditional(inp%ci%conc(1:n1, i), inp%ci%conc(1:n2, j), alpha(1:n1, 1:n2, i, j), i == j, cond, msg)
-        if (len(msg) > 0) then
-          msg = '[[sro]] '//trim(inp%subname(i))//' - '//trim(inp%subname(j))//': '//msg; return
-        end if
-        inp%ci%sro_cond(1:n1, 1:n2, i, j) = cond
+    do ish = 1, maxsh
+      do i = 1, nsub
+        do j = 1, nsub
+          n1 = inp%ci%nsc(i); n2 = inp%ci%nsc(j)
+          call sro_conditional(inp%ci%conc(1:n1, i), inp%ci%conc(1:n2, j), alpha(1:n1, 1:n2, i, j, ish), i == j, cnd, msg)
+          if (len(msg) > 0) then
+            msg = label//' '//trim(inp%subname(i))//' - '//trim(inp%subname(j))//': '//msg; return
+          end if
+          cond(1:n1, 1:n2, i, j, ish) = cnd
+        end do
       end do
     end do
-  end subroutine read_sro
+  end subroutine read_sro_list
 
   !> The ordered decorated structure as a k-space cell (li%lattice, cell_vec, site_pos, site_sp, species): the decoration cell is
   !> reduced to its primitive cell by the centering translations (I or F) that map every sublattice onto itself; one ASA class per
@@ -1411,6 +1466,7 @@ contains
     write (u, '(a,a)') 'converged = ', trim(merge('true ', 'false', res%converged))
     write (u, '(a,i0)') 'lambda_points = ', inp%ci%epi_nlam
     write (u, '(a,a)') 'symmetric = ', trim(merge('true ', 'false', inp%ci%epi_sym))
+    write (u, '(a,a)') 'medium = ', trim(merge('"correlated"', '"random"    ', inp%ci%epi_corr))
     write (u, '(a,es22.14)') 'fermi_kt = ', inp%ci%fermi_kt
     write (u, '(a,es22.14)') 'thermal_dos = ', res%dos_thermal
     do kap = 1, inp%ci%st%nlabel
@@ -1797,6 +1853,7 @@ contains
       if (size(res%epi) > 0) rep%epi%file = inp%epi_file
       rep%epi%nlam = inp%ci%epi_nlam; rep%epi%eblock = inp%ci%eblock; rep%epi%sym = inp%ci%epi_sym
       rep%epi%wbelow = res%epi_wbelow; rep%epi%below_ok = res%epi_wbelow < wbelow_tol
+      rep%epi%corr = inp%ci%epi_corr; rep%epi%corr_lmin = res%epi_corr_lmin; rep%epi%corr_lmax = res%epi_corr_lmax
       rep%epi%dmu = inp%ci%epi_dmu; rep%epi%dos_t = res%dos_thermal
       allocate (rep%epi%pair(size(res%epi)))
       do i = 1, size(res%epi)

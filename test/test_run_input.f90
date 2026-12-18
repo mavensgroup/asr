@@ -22,6 +22,9 @@ program test_run_input
   character(len=*), parameter :: b2 = '[structure]'//nl//'lattice = "bcc"'//nl//'alat = 2.857'//nl//fe//co// &
                                       '[[sublattice]]'//nl//'name = "a"'//nl//'positions = [[0.0, 0.0, 0.0]]'//nl//'species = ["Co"]'//nl// &
                                       '[[sublattice]]'//nl//'name = "b"'//nl//'positions = [[0.5, 0.5, 0.5]]'//nl//'species = ["Fe"]'//nl
+  character(len=*), parameter :: alloy = '[structure]'//nl//'lattice = "bcc"'//nl//'alat = 2.8665'//nl//'centering = "I"'//nl// &
+                                         fe//co//'[[sublattice]]'//nl//'name = "a"'//nl//'positions = [[0.0, 0.0, 0.0]]'//nl// &
+                                         'species = ["Fe", "Co"]'//nl//'concentrations = [0.75, 0.25]'//nl
   character(len=*), parameter :: l21 = '[structure]'//nl//'lattice = "bcc"'//nl//'alat = 2.8635'//nl//'period = 2'//nl// &
                                        'centering = "F"'//nl//co//fe//al// &
                                        '[[sublattice]]'//nl//'name = "8c"'//nl//'positions = [[0.25, 0.25, 0.25], [0.75, 0.75, 0.75]]'//nl// &
@@ -90,8 +93,33 @@ program test_run_input
   call put(bccfe//'[asr]'//nl//'fermi_kt = 0.0'//nl//'[epi]'//nl//'shells = 1'//nl//'mu_derivative = true'//nl)
   call read_run_input(f, inp, msg)
   call check(index(msg, 'mu_derivative needs [asr] fermi_kt > 0') > 0, '[epi] mu_derivative without a Fermi temperature rejected')
+  ! [epi] medium and [[epi.sro]]
+  call put(alloy//'[epi]'//nl//'shells = 1'//nl//'medium = "correlated"'//nl//'[[epi.sro]]'//nl//'pairs = [["Fe", "Co", -0.2]]'//nl// &
+           '[[epi.sro]]'//nl//'shell = 3'//nl//'pairs = [["Co", "Fe", 0.1]]'//nl)
+  call read_run_input(f, inp, msg)
+  call check(len(msg) == 0 .and. inp%ci%epi_corr .and. .not. inp%ci%sro, '[epi] correlated medium with two shells of [[epi.sro]] read')
+  if (len(msg) == 0) then
+    call check(inp%ci%epi_given(1, 1, 1) .and. inp%ci%epi_given(1, 1, 3) .and. count(inp%ci%epi_given) == 2, '[[epi.sro]]: shells 1 and 3 given')
+    call check(abs(inp%ci%epi_cond(1, 2, 1, 1, 1) - 0.25_dp * 1.2_dp) < 1.0e-14_dp .and. &
+               abs(inp%ci%epi_cond(1, 2, 1, 1, 2) - 0.25_dp) < 1.0e-14_dp .and. &
+               abs(inp%ci%epi_cond(1, 2, 1, 1, 3) - 0.25_dp * 0.9_dp) < 1.0e-14_dp, '[[epi.sro]]: conditional probabilities of every shell')
+  end if
+  call put(alloy//'[[sro]]'//nl//'pairs = [["Fe", "Co", -0.2]]'//nl//'[epi]'//nl//'shells = 1'//nl//'medium = "correlated"'//nl)
+  call read_run_input(f, inp, msg)
+  call check(len(msg) == 0 .and. inp%ci%epi_corr .and. size(inp%ci%epi_cond, 5) == 1, '[epi] correlated medium from [[sro]]')
+  call put(alloy//'[epi]'//nl//'shells = 1'//nl//'medium = "correlated"'//nl)
+  call read_run_input(f, inp, msg)
+  call check(index(msg, 'needs [[epi.sro]] or [[sro]]') > 0, '[epi] correlated medium without correlations rejected')
+  call put(alloy//'[epi]'//nl//'shells = 1'//nl//'[[epi.sro]]'//nl//'pairs = [["Fe", "Co", -0.2]]'//nl)
+  call read_run_input(f, inp, msg)
+  call check(index(msg, 'needs [epi] medium = "correlated"') > 0, '[[epi.sro]] with the random medium rejected')
+  call put(alloy//'[asr]'//nl//'rank = 2'//nl//'[epi]'//nl//'shells = 1'//nl//'medium = "correlated"'//nl//'[[epi.sro]]'//nl// &
+           'pairs = [["Fe", "Co", -0.2]]'//nl)
+  call read_run_input(f, inp, msg)
+  call check(index(msg, 'needs [asr] rank = 1') > 0, '[epi] correlated medium with rank 2 rejected')
   call put(bccfe)
   call read_run_input(f, inp, msg)
+  call check(.not. inp%ci%epi_corr, '[epi] default: random medium')
   call check(inp%ci%epi_shells == 0 .and. inp%ci%epi_nlam == 4 .and. inp%epi_file == 'epi.toml' .and. .not. inp%ci%epi_sym &
              .and. .not. inp%ci%epi_dmu, '[epi] defaults: off, 4 path points, both halves of the table, no dU/dmu')
   call put(bccfe//'[epi]'//nl//'shels = 2'//nl)

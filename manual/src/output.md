@@ -240,7 +240,7 @@ the same header.
 
 Written when `[epi] shells > 0` (`file`, default `epi.toml`). A TOML file holding
 run metadata (`name`, `lattice`, `alat` in Bohr, `period`, `fermi_energy`, `converged`,
-`lambda_points`, `symmetric`, `fermi_kt` and `thermal_dos` in Ry and states/Ry/site), one `[[sublattice]]` table per sublattice (`name`,
+`lambda_points`, `symmetric`, `medium`, `fermi_kt` and `thermal_dos` in Ry and states/Ry/site), one `[[sublattice]]` table per sublattice (`name`,
 `site_fraction`, `species`, `concentrations`, `sites` in units of `alat / 2`), and one
 `[[pair]]` table per pair type (`sublattices`, `shell`, `vector`, `distance`,
 `multiplicity`, `kernel`, `vectors`, `u_band`, `u_es` in Ry, and with `mu_derivative`

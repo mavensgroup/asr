@@ -78,6 +78,7 @@ module asr_class_scf
   use asr_mixing, only: anderson_t, anderson_init, anderson_step
   use asr_screening, only: screen_t, screen_structure, screen_matrix, screen_update, screen_project, mode_f, screen_structure_shells
   use asr_epi
+  use asr_corrmed, only: corr_shell_t, corr_medium_t, corr_medium_build, corr_pair_moment
   use asr_mpi, only: par_rank, par_size, par_root, par_sum_z, par_sum_i8, par_sum_i
   use asr_spectral, only: spectral_input_t, spectral_kpath, spectral_structure_ok, spectral_origin_classes, spectral_unfold, &
                           spectral_dressing, spectral_dressing_f, spectral_window
@@ -136,6 +137,9 @@ module asr_class_scf
     integer :: epi_shells = 0                          !! effective pair interactions (asr_epi) on this many shells after the SCF; 0: off
     integer :: epi_nlam = 4                            !! Gauss-Legendre nodes of the species path
     logical :: epi_sym = .false.                       !! one sublattice: compute U(c, s) for s >= c only, U(s, c) = U(c, s)
+    logical :: epi_corr = .false.                      !! medium of the pairs with short-range order (asr_corrmed) instead of random
+    real(dp), allocatable :: epi_cond(:, :, :, :, :)   !! its conditional probabilities (k, k', kappa, kappa', shell), as sro_cond
+    logical, allocatable :: epi_given(:, :, :)         !! (kappa, kappa', shell): input entry
     logical :: epi_dmu = .false.                       !! also dU_band/dmu on the thermal window (Fermi-level shift of SRO, asr_epi)
     type(spectral_input_t) :: spectral                 !! Bloch spectral function after the SCF (asr_spectral; route edc)
   end type class_scf_input_t
@@ -213,6 +217,7 @@ module asr_class_scf
     !> (electrons) in the 3 Ry below the contour bottom over all path points (must vanish, as wbelow)
     type(epi_table_t), allocatable :: epi(:)
     real(dp) :: epi_wbelow = 0.0_dp
+    real(dp) :: epi_corr_lmin = 1.0_dp, epi_corr_lmax = 1.0_dp   !! extreme eigenvalues of the metric of the correlated medium
     !> Bloch spectral function (asr_spectral), per graph site and per spin channel: spec_a(energy, k, l, spin) summed over the
     !> origin classes with their site fractions, spec_ac(energy, k, class, spin) the part of each origin class (sum = total).
     real(dp), allocatable :: spec_k(:, :), spec_dist(:), spec_e(:), spec_a(:, :, :, :), spec_ac(:, :, :, :)
@@ -1683,6 +1688,8 @@ contains
     !> Effective pair interactions of the final potentials (asr_epi) on the first inp%epi_shells shells of every sublattice.
     !> One operator per pair type: origin on sublattice kp, the partner site frozen, every other site averaged with the
     !> concentrations of its sublattice (no SRO shell: the pair table is that of the uncorrelated medium around the pair).
+    !> With inp%epi_corr the sites around the pair have the pair correlations of inp%epi_cond (asr_corrmed).  They do not depend
+    !> on the two species of the pair.
     !> The chains (path species x path point x partner species x spin x start vector x energy) run in parallel as in
     !> chain_greens.  A pair type between two sublattices is computed once, from the lower sublattice.
     subroutine epi_run()
@@ -1690,6 +1697,8 @@ contains
       type(epi_table_t), allocatable :: tab(:)
       type(class_alloy_t) :: mp
       type(augcls_op) :: pop
+      type(corr_shell_t), allocatable :: csh(:)
+      type(corr_medium_t) :: cmed
       type(epi_par_t), allocatable :: par(:, :)
       integer, allocatable :: cl0(:), clp(:), pidx(:)
       logical, allocatable :: flip(:)
@@ -1728,6 +1737,10 @@ contains
       res%epi_wbelow = 0.0_dp; ntab = 0
       if (vb) print '(a,i0,a,i0,a,a,a,i0)', '  effective pair interactions: ', inp%epi_shells, ' shells, ', nlam, ' path points', &
         trim(merge(', pair-exchange symmetry used', '                             ', inp%epi_sym)), ', energy_block ', inp%eblock
+      if (inp%epi_corr) then
+        call epi_corr_shells(csh)
+        res%epi_corr_lmin = huge(1.0_dp); res%epi_corr_lmax = 0.0_dp
+      end if
       do kp = 1, ncls
         cl0 = sgr(kp)%cls
         call epi_pair_list_c(sgr(kp)%cg%disp, sgr(kp)%perm, sgr(kp)%rot, cl0, inp%epi_shells, prs, emsg)
@@ -1757,8 +1770,17 @@ contains
           if (allocated(pd)) deallocate (pd)
           allocate (pd(9, 9, size(pidx)))
           do j = 1, size(pidx); call orbital_matrix(sgr(kp)%rot(:, :, pidx(j)), pd(:, :, j)); end do
-          call build_augcls_operator(sgr(kp)%cg%g, mp, clp, sgr(kp)%perm(:, pidx), pd, 1, ngen, pop, inp%maxrank, flip, &
-                                     stype=sgr(kp)%stype)
+          if (inp%epi_corr) then
+            call corr_medium_build(sgr(kp)%cg%disp, clp, csh, cmed)
+            call build_augcls_operator(sgr(kp)%cg%g, mp, clp, sgr(kp)%perm(:, pidx), pd, 1, ngen, pop, inp%maxrank, flip, &
+                                       stype=sgr(kp)%stype, cmed=cmed)
+            res%epi_corr_lmin = min(res%epi_corr_lmin, pop%corr_lmin); res%epi_corr_lmax = max(res%epi_corr_lmax, pop%corr_lmax)
+            if (vb) print '(a,f8.4,a,f8.4,a,f7.1)', '    correlated medium: metric eigenvalues ', pop%corr_lmin, ' to ', pop%corr_lmax, &
+              '  couplings per node ', real(size(pop%cnode), dp) / real(pop%nn, dp)
+          else
+            call build_augcls_operator(sgr(kp)%cg%g, mp, clp, sgr(kp)%perm(:, pidx), pd, 1, ngen, pop, inp%maxrank, flip, &
+                                       stype=sgr(kp)%stype)
+          end if
           if (allocated(chi)) deallocate (chi)
           allocate (chi(size(pidx), 9))
           call epi_adapted(pd, vec, chi, lo)
@@ -1855,6 +1877,44 @@ contains
         '  effective pair interactions: largest weight of a path site below the contour bottom:', res%epi_wbelow, ' electrons (must vanish)'
       if (res%epi_wbelow >= wbelow_tol) print '(a)', '  WARNING: a path species has states below the contour bottom: the pair tables miss them'
     end subroutine epi_run
+
+    !> Correlated shells of the medium: distance and pair moment of every entry of inp%epi_cond.  Shell n of the entry
+    !> (kappa, kappa') is the n-th coordination shell of a site of kappa, sites of all sublattices counted (as in the pair list).
+    subroutine epi_corr_shells(csh)
+      type(corr_shell_t), allocatable, intent(out) :: csh(:)
+      type(corr_shell_t) :: one
+      real(dp), allocatable :: phi1(:, :), phi2(:, :), dist(:)
+      real(dp) :: r
+      integer :: k1, k2, n, j, n1, n2
+      allocate (csh(0))
+      do k1 = 1, ncls
+        dist = [(norm2(sgr(k1)%cg%disp(:, j)), j=1, size(sgr(k1)%cls))]
+        do n = 1, size(inp%epi_given, 3)
+          if (.not. any(inp%epi_given(k1, :, n))) cycle
+          r = 0.0_dp
+          do j = 1, n
+            r = minval(dist, mask=dist > r * (1.0_dp + 1.0e-5_dp) + 1.0e-6_dp)
+          end do
+          do k2 = 1, ncls
+            if (.not. inp%epi_given(k1, k2, n)) cycle
+            n1 = inp%nsc(k1); n2 = inp%nsc(k2)
+            if (n1 < 2 .or. n2 < 2) cycle
+            if (inp%epi_given(k2, k1, n) .and. k2 < k1) cycle          ! both orders set: the entry of [[sro]], taken once
+            if (maxval(abs(inp%epi_cond(1:n1, 1:n2, k1, k2, n) - spread(inp%conc(1:n2, k2), 1, n1))) < 1.0e-12_dp) cycle
+            if (.not. any(sgr(k1)%cls == k2 .and. abs(dist - r) <= 1.0e-5_dp * r)) then
+              print '(a,i0,a,i0,a,i0)', '  correlated medium: no site of sublattice ', k2, ' on shell ', n, ' of sublattice ', k1
+              error stop 'class_scf: [[epi.sro]] for a shell without sites of the second sublattice'
+            end if
+            call augn_basis(inp%conc(1:n1, k1), phi1); call augn_basis(inp%conc(1:n2, k2), phi2)
+            one%k1 = k1; one%k2 = k2; one%r = r
+            one%cab = corr_pair_moment(inp%conc(1:n1, k1), inp%epi_cond(1:n1, 1:n2, k1, k2, n), phi1, phi2)
+            csh = [csh, one]
+            if (vb) print '(a,i0,a,i0,a,i0,a,f8.4,a,*(f9.5))', '  correlated medium: sublattices ', k1, ' - ', k2, '  shell ', n, &
+              '  R = ', r * inp%alat, ' Bohr  pair moments ', one%cab
+          end do
+        end do
+      end do
+    end subroutine epi_corr_shells
 
     !> one thread's share of the chains of one pair type (called inside the parallel region; locals are private).  Tasks:
     !> (path species c = 2..n1) x (path point) x (partner species 1..ns2) x spin x (start vector) x (energy zs, or block of nbe

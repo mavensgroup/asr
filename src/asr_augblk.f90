@@ -110,6 +110,17 @@ contains
         cycle
       end if
       kap = op%ncl(i); l0 = op%lst(i) + 1
+      if (op%corr) then                                    ! correlated medium (asr_augcls)
+        do l = 1, 9; w(:, j0 + l) = wt(l, 1, 1, kap) * x(:, j0 + l); end do
+        do k = op%cptr(i), op%cptr(i + 1) - 1
+          g = op%cgop(k); jr = 9 * (op%cnode(k) - 1)
+          do l = 1, 9
+            f = op%cval(k) * wt(l, 1, op%cbas(k), kap) * op%chi(g) * op%sg(l, g)
+            w(:, j0 + l) = w(:, j0 + l) + f * x(:, jr + op%pi(l, g))
+          end do
+        end do
+        cycle
+      end if
       do l = 1, 9; w(:, j0 + l) = wt(l, l0, l0, kap) * x(:, j0 + l); end do
       do k = 1, op%nsc(kap)
         if (k == l0 .or. op%flipr(k, i) == 0) cycle
@@ -151,6 +162,18 @@ contains
         cycle
       end if
       kap = op%ncl(i); l0 = op%lst(i) + 1
+      if (op%corr) then                                    ! correlated medium (asr_augcls)
+        do l = 1, 9; w(:, j0 + l) = (zs * wa(l, 1, 1, kap) + wb(l, 1, 1, kap)) * x(:, j0 + l); end do
+        do k = op%cptr(i), op%cptr(i + 1) - 1
+          g = op%cgop(k); jr = 9 * (op%cnode(k) - 1)
+          do l = 1, 9
+            fa = op%cval(k) * wa(l, 1, op%cbas(k), kap) * op%chi(g) * op%sg(l, g)
+            fb = op%cval(k) * wb(l, 1, op%cbas(k), kap) * op%chi(g) * op%sg(l, g)
+            w(:, j0 + l) = w(:, j0 + l) + (zs * fa + fb) * x(:, jr + op%pi(l, g))
+          end do
+        end do
+        cycle
+      end if
       do l = 1, 9; w(:, j0 + l) = (zs * wa(l, l0, l0, kap) + wb(l, l0, l0, kap)) * x(:, j0 + l); end do
       do k = 1, op%nsc(kap)
         if (k == l0 .or. op%flipr(k, i) == 0) cycle

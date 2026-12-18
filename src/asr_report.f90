@@ -137,6 +137,8 @@ module asr_report
     real(dp) :: wbelow = 0.0_dp                  !! largest weight of a path site below the contour bottom (e)
     logical :: dmu = .false.                     !! dU_band/dmu computed (mu_derivative)
     real(dp) :: dos_t = 0.0_dp                   !! thermal DOS D_T(E_F) per site (states/Ry), the denominator of the Fermi shift
+    logical :: corr = .false.                                         !! medium with short-range order ([epi] medium)
+    real(dp) :: corr_lmin = 1.0_dp, corr_lmax = 1.0_dp                !! extreme eigenvalues of its metric
     type(rep_epi_pair_t), allocatable :: pair(:)
   end type rep_epi_t
 
@@ -1890,6 +1892,8 @@ contains
     call kv(u, 'weight below bottom', trim(esf(r%epi%wbelow, 2)) // ' e (largest over the path; must vanish)')
     if (r%epi%eblock > 0) call kv(u, 'energy_block', trim(itoa(r%epi%eblock)) // ' (pair chains in blocks of energies)')
     if (r%epi%sym) call kv(u, 'symmetric', 'true: U(c, s) for s >= c only, U(s, c) = U(c, s) (no error measure)')
+    if (r%epi%corr) call kv(u, 'medium', 'correlated (rank 1): the sites around the pair have the short-range order of the input; ' // &
+      'metric eigenvalues ' // trim(ftoa(r%epi%corr_lmin, 4)) // ' to ' // trim(ftoa(r%epi%corr_lmax, 4)))
     if (r%epi%dmu) then
       call kv(u, 'mu_derivative', 'dU_band/dmu (mRy per mRy) on the thermal window; thermal DOS ' // &
         trim(ftoa(r%epi%dos_t, 4)) // ' /site/Ry')
@@ -1969,6 +1973,7 @@ contains
     type(rep_epi_t), intent(in) :: e
     integer :: i, n
     write (u, '(a)') '  "epi": {'
+    write (u, '(a,a,a)') '    "medium": "', trim(merge('correlated', 'random    ', e%corr)), '",'
     write (u, '(a,a,a)') '    "file": "', trim(json_escape(e%file)), '",'
     write (u, '(a,i0,a,a,a,i0,a)') '    "lambda_points": ', e%nlam, ', "symmetric": ', trim(merge('true ', 'false', e%sym)), &
       ', "energy_block": ', e%eblock, ','

@@ -140,6 +140,7 @@ All modules link to their generated API pages.
 | [[asr_crystal_graph]] | Site cluster about the start site: exact site labels, bond slots, site operations |
 | [[asr_symmetry]] | O\(_h\) site permutations on periodic sc/bcc/fcc graphs (earlier path, kept for tests) |
 | [[asr_augcls]] | Site-class (sublattice) resolved, point-group reduced augmented space, n species per class |
+| [[asr_corrmed]] | Rank-1 configuration functions and site operators of a medium with short-range order |
 | [[asr_augblk]] | Kernels on blocks of contour energies |
 | [[asr_lattices]] | Periodic sc/bcc/fcc graphs and random alloy realisations (tests and reference modules) |
 | [[asr_sublattice]] | Decoration cells: sublattices from Wyckoff positions and centering |

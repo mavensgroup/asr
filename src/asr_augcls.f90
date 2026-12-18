@@ -20,12 +20,18 @@
 !> An entry -1 is a neighbour outside the site cluster (asr_crystal_graph): the closure stops with an error if it needs one, and
 !> a link to it is left out (the node beyond the edge cannot be in the node set).  On a Bravais graph there is one type and every
 !> site has every slot.
+!>
+!> Correlated medium (argument cmed of the builder, rank 1 only): the configuration functions are orthonormal in a measure with
+!> pair correlations (asr_corrmed).  A site operator then couples the node (R, k) to (R, l) for flips k, l near R as well.  These
+!> couplings are tabulated per node (cptr, cnode, cgop, cbas, cval) and replace the flip table in the random operators.  The node
+!> set is the one of the random medium; a coupling to a node outside it is left out (symmetric).
 module asr_augcls
   use asr_kinds, only: dp
   use asr_operator, only: linop
   use asr_augspace, only: graph_t, store_t, store_init, find_or_add, find_state
   !$ use omp_lib, only: omp_get_max_threads
   use asr_chain, only: chain_vec_par
+  use asr_corrmed, only: corr_medium_t, corr_work_t, corr_init, corr_site, corr_fun
   implicit none
   private
   public :: augn_basis, class_alloy_t, augcls_op, build_augcls_operator, augcls_set_start, augcls_set_params, augcls_freeze_site, &
@@ -62,6 +68,11 @@ module asr_augcls
     real(dp), allocatable :: csg(:, :)                            !! csg(l, g) = chi(g) sg(l, g); set chi with augcls_set_chi only
     integer, pointer, contiguous :: stab_ptr(:) => null(), stab(:) => null()   !! stabiliser of node i: stab(stab_ptr(i):stab_ptr(i+1)-1)
     real(dp), pointer :: wk(:, :) => null()
+    !> correlated medium: X_R psi(i) = xi_0 psi(i) + sum_e xi_{cbas(e)} cval(e) psi(link cnode(e), cgop(e)), e = cptr(i) .. cptr(i+1)-1
+    logical :: corr = .false.
+    integer, pointer, contiguous :: cptr(:) => null(), cnode(:) => null(), cgop(:) => null(), cbas(:) => null()
+    real(dp), pointer, contiguous :: cval(:) => null()
+    real(dp) :: corr_lmin = 1.0_dp, corr_lmax = 1.0_dp            !! extreme eigenvalues of the metric of the configuration functions
   contains
     procedure :: apply => augcls_apply
     procedure :: dim => augcls_dim
@@ -179,6 +190,7 @@ contains
     type(augcls_op), intent(inout) :: op
     integer, intent(in) :: kap
     real(dp), intent(in) :: conc(:)
+    if (op%corr) error stop 'augcls_set_class_conc: not available for a correlated medium'
     if (size(conc) /= op%nsc(kap)) error stop 'augcls_set_class_conc: wrong number of concentrations'
     if (any(conc < 0.0_dp) .or. abs(sum(conc) - 1.0_dp) > 1.0e-8_dp) error stop 'augcls_set_class_conc: concentrations'
     call class_mt(conc, op%mt(:, :, :, kap))
@@ -391,6 +403,15 @@ contains
         cycle
       end if
       kap = self%ncl(i); l0 = self%lst(i) + 1
+      if (self%corr) then
+        acc = wt(:, 1, 1, kap) * x(9 * (i - 1) + 1:9 * i)
+        do k = self%cptr(i), self%cptr(i + 1) - 1
+          call at_link(self, x, self%cnode(k), self%cgop(k), tf)
+          acc = acc + self%cval(k) * wt(:, 1, self%cbas(k), kap) * tf
+        end do
+        w(9 * (i - 1) + 1:9 * i) = acc
+        cycle
+      end if
       acc = wt(:, l0, l0, kap) * x(9 * (i - 1) + 1:9 * i)
       do k = 1, self%nsc(kap)
         if (k == l0 .or. self%flipr(k, i) == 0) cycle
@@ -433,6 +454,15 @@ contains
         cycle
       end if
       kap = self%ncl(i); l0 = self%lst(i) + 1
+      if (self%corr) then
+        acc = cmplx(wr(:, 1, 1, kap), wi(:, 1, 1, kap), dp) * xi
+        do k = self%cptr(i), self%cptr(i + 1) - 1
+          call at_link_c(self, x, self%cnode(k), self%cgop(k), tf)
+          acc = acc + (self%cval(k) / self%sq(self%cnode(k))) * cmplx(wr(:, 1, self%cbas(k), kap), wi(:, 1, self%cbas(k), kap), dp) * tf
+        end do
+        w(9 * (i - 1) + 1:9 * i) = self%sq(i) * acc
+        cycle
+      end if
       acc = cmplx(wr(:, l0, l0, kap), wi(:, l0, l0, kap), dp) * xi
       do k = 1, self%nsc(kap)
         if (k == l0 .or. self%flipr(k, i) == 0) cycle
@@ -581,6 +611,7 @@ contains
     if (associated(op%stab_ptr)) deallocate (op%stab_ptr)
     if (associated(op%stab)) deallocate (op%stab)
     if (associated(op%wk)) deallocate (op%wk)
+    if (associated(op%cptr)) deallocate (op%cptr, op%cnode, op%cgop, op%cbas, op%cval)
     op%nn = 0
   end subroutine augcls_free
 
@@ -593,7 +624,8 @@ contains
   !> exists only inside this routine, so the lookup is done here (asr_spectral).
   !> stype (optional): site type of every graph site, the last index of mdl%block and mdl%block0 (default: one type).  The
   !> operations may permute the types (a site operation of a cation site can exchange two anion sites).
-  subroutine build_augcls_operator(g, mdl, cls, perm, dmat, start, maxlevel, op, maxrank, flippable, tsite, tnode, tgop, stype)
+  !> cmed (optional): pair correlations of the flippable sites, invariant under the group; needs maxrank = 1 (module header).
+  subroutine build_augcls_operator(g, mdl, cls, perm, dmat, start, maxlevel, op, maxrank, flippable, tsite, tnode, tgop, stype, cmed)
     type(graph_t), intent(in) :: g
     type(class_alloy_t), intent(in) :: mdl
     integer, intent(in) :: cls(:), perm(:, :), start, maxlevel
@@ -604,6 +636,7 @@ contains
     integer, intent(in), optional :: tsite(:)
     integer, allocatable, intent(out), optional :: tnode(:, :), tgop(:, :)
     integer, intent(in), optional :: stype(:)
+    type(corr_medium_t), intent(in), optional :: cmed
     type(store_t) :: st
     logical, allocatable :: canflip(:)
     integer, allocatable :: c0(:), cfg0(:), sites(:), cc(:), tmp(:), ccf(:), nst(:), c2(:), nstbn(:)
@@ -637,6 +670,7 @@ contains
     op%ntype = nty
     nsm = maxval(mdl%nsc)
     rkmax = huge(1); if (present(maxrank)) rkmax = maxrank
+    if (present(cmed) .and. rkmax /= 1) error stop 'build_augcls_operator: the correlated medium needs maxrank = 1'
     allocate (canflip(g%n)); canflip = .true.
     if (present(flippable)) canflip = flippable
     allocate (nst(g%n))
@@ -818,7 +852,92 @@ contains
         end do
       end do
     end if
+    if (present(cmed)) call corr_tables()
     allocate (op%wk(9 * st%n, 8))
     call augcls_set_start(op, 1, dmat)
+  contains
+    !> Couplings of the correlated medium (asr_corrmed) between the nodes of one site: one evaluation per representative site,
+    !> then the rows of its nodes.  Targets are looked up as the flip links are.
+    subroutine corr_tables()
+      type :: row_t
+        integer, allocatable :: nd(:), gp(:), bs(:)
+        real(dp), allocatable :: v(:)
+      end type row_t
+      type(row_t), allocatable :: rows(:)
+      type(corr_work_t) :: cw
+      real(dp), allocatable :: phi(:, :, :), ph(:, :), gam(:, :, :)
+      integer, allocatable :: fs(:), rs(:), kf(:), first(:), next(:), cfg(:), cn(:), fsite_of(:), fst_of(:), inv(:)
+      logical, allocatable :: mark(:), seen(:)
+      integer :: i, k, b, l, a, r, ia, j, n, ne, cs, osz, gb
+      allocate (phi(nsm, nsm, mdl%ncls)); phi = 0.0_dp
+      do k = 1, mdl%ncls
+        if (any(mdl%conc(1:mdl%nsc(k), k) <= 0.0_dp)) error stop 'build_augcls_operator: correlated medium with a zero concentration'
+        call augn_basis(mdl%conc(1:mdl%nsc(k), k), ph)
+        phi(1:mdl%nsc(k), 1:mdl%nsc(k), k) = ph
+      end do
+      allocate (mark(g%n), seen(g%n), first(g%n), next(st%n), rows(st%n)); mark = .false.; seen = .false.; first = 0; next = 0
+      do i = st%n, 1, -1                                                ! flipped sites of the unreduced set; nodes per site
+        r = st%site(i); next(i) = first(r); first(r) = i; seen(r) = .true.
+        if (st%len(i) > 0) mark(perm(st%data(st%start(i)) / nsm, :)) = .true.
+      end do
+      fs = pack([(i, i=1, g%n)], mark)
+      call corr_init(cmed, cls, mdl%nsc, mdl%conc, phi, fs, cw)
+      op%corr_lmin = cw%lmin; op%corr_lmax = cw%lmax
+      allocate (fsite_of(cw%nfun), fst_of(cw%nfun))
+      do i = 1, size(fs); do a = 1, cw%nst(i)
+        fsite_of(cw%off(i) + a) = fs(i); fst_of(cw%off(i) + a) = a
+      end do; end do
+      rs = pack([(i, i=1, g%n)], seen .and. mark)                       ! sites outside mark do not flip: X_R is not random there
+      !$omp parallel do schedule(dynamic) private(r, kf, gam, inv, cn, cs, cfg, osz, gb, i, k, l, b, j, ne, n)
+      do ia = 1, size(rs)
+        r = rs(ia)
+        call corr_site(cmed, cw, r, kf, gam)
+        n = size(kf)
+        allocate (inv(0:cw%nfun)); inv = -1; inv(0) = 0
+        do l = 1, n; inv(kf(l)) = l; end do
+        i = first(r)
+        do while (i > 0)
+          k = 0
+          if (st%len(i) > 0) k = corr_fun(cw, st%data(st%start(i)) / nsm, mod(st%data(st%start(i)), nsm))
+          k = inv(k); ne = 0
+          allocate (rows(i)%nd((n + 1) * size(gam, 3)), rows(i)%gp((n + 1) * size(gam, 3)), rows(i)%bs((n + 1) * size(gam, 3)), &
+                    rows(i)%v((n + 1) * size(gam, 3)))
+          if (k >= 0) then
+            do l = 0, n
+              if (all(abs(gam(k, l, :)) <= cmed%tol)) cycle
+              if (l == 0) then
+                cfg = [integer ::]
+              else
+                cfg = [fsite_of(kf(l)) * nsm + fst_of(kf(l))]
+              end if
+              call canon_node(perm, nop, nsm, r, cfg, cs, cn, osz, gb)
+              j = find_state(st, cs, cn)
+              if (j <= 0) cycle
+              do b = 1, size(gam, 3)
+                if (abs(gam(k, l, b)) <= cmed%tol) cycle
+                ne = ne + 1; rows(i)%nd(ne) = j; rows(i)%gp(ne) = gb; rows(i)%bs(ne) = b + 1; rows(i)%v(ne) = gam(k, l, b)
+              end do
+            end do
+          end if
+          rows(i)%nd = rows(i)%nd(1:ne); rows(i)%gp = rows(i)%gp(1:ne); rows(i)%bs = rows(i)%bs(1:ne); rows(i)%v = rows(i)%v(1:ne)
+          i = next(i)
+        end do
+        deallocate (inv)
+      end do
+      !$omp end parallel do
+      allocate (op%cptr(st%n + 1)); op%cptr(1) = 1
+      do i = 1, st%n
+        ne = 0; if (allocated(rows(i)%nd)) ne = size(rows(i)%nd)
+        op%cptr(i + 1) = op%cptr(i) + ne
+      end do
+      ne = op%cptr(st%n + 1) - 1
+      allocate (op%cnode(ne), op%cgop(ne), op%cbas(ne), op%cval(ne))
+      do i = 1, st%n
+        if (.not. allocated(rows(i)%nd)) cycle
+        op%cnode(op%cptr(i):op%cptr(i + 1) - 1) = rows(i)%nd; op%cgop(op%cptr(i):op%cptr(i + 1) - 1) = rows(i)%gp
+        op%cbas(op%cptr(i):op%cptr(i + 1) - 1) = rows(i)%bs; op%cval(op%cptr(i):op%cptr(i + 1) - 1) = rows(i)%v
+      end do
+      op%corr = .true.
+    end subroutine corr_tables
   end subroutine build_augcls_operator
 end module asr_augcls
