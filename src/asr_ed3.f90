@@ -160,12 +160,21 @@ contains
       case default
         error stop 'ed3_setup: ed3_metric must be central, sublattice or gamma'
       end select
-      cls = 0                                       ! the class of each species; a species without one keeps its own scale
+      ! The class of each species: the first class that holds it, which is its sublattice (marginal concentrations).  With SRO
+      ! the first-shell classes ncls + k repeat the species list of sublattice k with conditional concentrations; every species
+      ! keeps the scale of its sublattice there, so all species of a site share one scale in every class.  A species in two
+      ! classes with different species lists has no common scale.  A species without a class keeps its own scale.
+      cls = 0
       do k = 1, mdl%ncls
         do j = 1, mdl%nsc(k)
           t = mdl%spc(j, k)
-          if (cls(t) /= 0 .and. cls(t) /= k) error stop 'ed3_setup: a species belongs to two classes'
-          cls(t) = k
+          if (cls(t) == 0) then
+            cls(t) = k
+          else if (cls(t) /= k) then
+            if (mdl%nsc(k) /= mdl%nsc(cls(t))) error stop 'ed3_setup: a species belongs to two classes with different species'
+            if (any(mdl%spc(1:mdl%nsc(k), k) /= mdl%spc(1:mdl%nsc(k), cls(t)))) &
+              error stop 'ed3_setup: a species belongs to two classes with different species'
+          end if
         end do
       end do
       do s = 1, ns
