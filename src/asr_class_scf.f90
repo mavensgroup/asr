@@ -1778,7 +1778,7 @@ contains
                                        stype=sgr(kp)%stype, cmed=cmed)
             res%epi_corr_lmin = min(res%epi_corr_lmin, pop%corr_lmin); res%epi_corr_lmax = max(res%epi_corr_lmax, pop%corr_lmax)
             if (vb) print '(a,f8.4,a,f8.4,a,f7.1)', '    correlated medium: metric eigenvalues ', pop%corr_lmin, ' to ', pop%corr_lmax, &
-              '  couplings per node ', real(size(pop%cnode), dp) / real(pop%nn, dp)
+              '  couplings per node ', real(pop%cb%ncoup, dp) / real(pop%nn, dp)
           else
             call build_augcls_operator(sgr(kp)%cg%g, mp, clp, sgr(kp)%perm(:, pidx), pd, 1, ngen, pop, inp%maxrank, flip, &
                                        stype=sgr(kp)%stype)

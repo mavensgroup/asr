@@ -6,11 +6,19 @@
 module asr_lapack
   implicit none
   private
-  public :: dgesv, zgesv, zgetrf, zgetri, zgetrs, dsterf, dsyev, dsygv, zheev, zhegv, zgeev
+  public :: dgemm, dgesv, zgesv, zgetrf, zgetri, zgetrs, dsterf, dsyev, dsygv, zheev, zhegv, zgeev
 
   integer, parameter :: dp = kind(1.0d0)
 
   interface
+    subroutine dgemm(transa, transb, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc)
+      import :: dp
+      character(len=1), intent(in) :: transa, transb
+      integer, intent(in) :: m, n, k, lda, ldb, ldc
+      real(dp), intent(in) :: alpha, beta, a(lda, *), b(ldb, *)
+      real(dp), intent(inout) :: c(ldc, *)
+    end subroutine dgemm
+
     subroutine dgesv(n, nrhs, a, lda, ipiv, b, ldb, info)
       import :: dp
       integer, intent(in) :: n, nrhs, lda, ldb
