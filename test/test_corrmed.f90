@@ -72,7 +72,10 @@ program test_corrmed
 
   call part_zero()
   call part_exact()
+  call part_kernels()                                             ! with the odd characters set by part_exact
+  call augcls_set_chi(opr, [1.0_dp, 1.0_dp])
   call part_kernels()
+  call augcls_free(op); call augcls_free(opr); call augcls_free(opz)
   call part_lists()
   call report()
 contains
@@ -264,6 +267,18 @@ contains
       call check_close(abs(gu - gref), 0.0_dp, 1.0e-10_dp, 'correlated medium == Galerkin projection by enumeration')
       call check_close(abs(gr - gref), 0.0_dp, 1.0e-10_dp, 'correlated medium, group reduced == enumeration')
     end do
+    ! a start orbital that is odd under the mirror (x^2 - y^2): the reduced operator with the character -1, as in the pair chains
+    lo = 0
+    do i = 1, 9; if (abs(d(i, i, 2) + 1.0_dp) < 1.0e-12_dp) lo = i; end do
+    call check(lo > 0, 'one real harmonic is odd under the mirror')
+    u0 = 0.0_dp; u0(lo) = 1.0_dp; uu = 0.0_dp; uu(lo) = 1.0_dp; ur = 0.0_dp; ur(lo) = 1.0_dp
+    gref = resolvent(hd, u0, z)
+    call check(abs(resolvent(hr, ur, z) - gref) > 1.0e-6_dp, 'odd start orbital: the character matters')
+    call augcls_set_chi(opr, [1.0_dp, -1.0_dp]); call dense(opr, hr)
+    gr = resolvent(hr, ur, z)
+    print '(a,i0,a,2f14.9,a,es9.1)', '  orbital ', lo, ' (odd)  <G> by enumeration ', gref, '  error (reduced) ', abs(gr - gref)
+    call check_close(abs(resolvent(hu, uu, z) - gref), 0.0_dp, 1.0e-10_dp, 'odd start orbital: correlated medium == enumeration')
+    call check_close(abs(gr - gref), 0.0_dp, 1.0e-10_dp, 'odd start orbital: group reduced == enumeration')
   end subroutine part_exact
 
   subroutine part_kernels()
@@ -296,7 +311,6 @@ contains
       e2 = max(e2, maxval(abs(w - y(j, :))), maxval(abs(w2 - r1)))
     end do
     call check_close(e2, 0.0_dp, 1.0e-12_dp, 'random operators: block, complex and real kernels agree')
-    call augcls_free(op); call augcls_free(opr); call augcls_free(opz)
   end subroutine part_kernels
 
   subroutine part_lists()
