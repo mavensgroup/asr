@@ -14,6 +14,7 @@
 module asr_augblk
   use asr_kinds, only: dp
   use asr_augcls, only: augcls_op
+  use asr_lapack, only: dgemm
   implicit none
   private
   public :: blk_work_t, blk_work_init, blk_hamx, blk_kmul3, blk_hp, blk_rand_lin, blk_nbmax, blk_project
@@ -84,6 +85,45 @@ contains
     !$omp end parallel do
   end subroutine to_amp
 
+  !> Correlated medium: w_j = w_j + sum_b (z_j wa + wb)(:, 1, b) phi_b(R) x_j for the nodes of every site group (asr_augcls::
+  !> corr_blocks_t), amplitude coordinates.  The real and the imaginary parts of all members and orbitals are the rows of one dgemm.
+  subroutine corr_add(op, wa, wb, zs, x, w)
+    type(augcls_op), intent(in) :: op
+    real(dp), intent(in) :: wa(:, :, :, :), wb(:, :, :, :)
+    complex(dp), intent(in) :: zs(:)
+    complex(dp), intent(in), contiguous :: x(:, :)
+    complex(dp), intent(inout), contiguous :: w(:, :)
+    integer :: s
+    !$omp parallel do schedule(dynamic, 8)
+    do s = 1, op%cb%ng; call group(s); end do
+    !$omp end parallel do
+  contains
+    subroutine group(s)
+      integer, intent(in) :: s
+      real(dp) :: y(size(x, 1), 2, 9, op%cb%mcol), z(size(x, 1), 2, 9, op%cb%mrow)
+      integer :: k, l, b, g, jr, j0, nr, nc, v, m, kc
+      associate (cb => op%cb)
+        nr = cb%rptr(s + 1) - cb%rptr(s); nc = cb%cptr(s + 1) - cb%cptr(s); v = cb%vptr(s); m = 18 * size(x, 1); kc = cb%kcl(s)
+        if (nc == 0) return
+        do k = 1, nc
+          g = cb%cgop(cb%cptr(s) + k - 1); jr = 9 * (cb%cnode(cb%cptr(s) + k - 1) - 1)
+          do l = 1, 9
+            y(:, 1, l, k) = op%csg(l, g) * real(x(:, jr + op%pi(l, g)), dp); y(:, 2, l, k) = op%csg(l, g) * aimag(x(:, jr + op%pi(l, g)))
+          end do
+        end do
+        do b = 2, cb%nb(s)
+          call dgemm('N', 'T', m, nr, nc, 1.0_dp, y, m, cb%val(v), nr, 0.0_dp, z, m); v = v + nr * nc
+          do k = 1, nr
+            j0 = 9 * (cb%rnode(cb%rptr(s) + k - 1) - 1)
+            do l = 1, 9
+              w(:, j0 + l) = w(:, j0 + l) + (zs * wa(l, 1, b, kc) + wb(l, 1, b, kc)) * cmplx(z(:, 1, l, k), z(:, 2, l, k), dp)
+            end do
+          end do
+        end do
+      end associate
+    end subroutine group
+  end subroutine corr_add
+
   !> w = X x, real species parameter par(l, species), amplitude coordinates
   subroutine rand_r(op, par, x, w)
     type(augcls_op), intent(in) :: op
@@ -110,6 +150,10 @@ contains
         cycle
       end if
       kap = op%ncl(i); l0 = op%lst(i) + 1
+      if (op%corr) then                                    ! correlated medium (asr_augcls)
+        do l = 1, 9; w(:, j0 + l) = wt(l, 1, 1, kap) * x(:, j0 + l); end do
+        cycle
+      end if
       do l = 1, 9; w(:, j0 + l) = wt(l, l0, l0, kap) * x(:, j0 + l); end do
       do k = 1, op%nsc(kap)
         if (k == l0 .or. op%flipr(k, i) == 0) cycle
@@ -121,6 +165,7 @@ contains
       end do
     end do
     !$omp end parallel do
+    if (op%corr) call corr_add(op, 0.0_dp * wt, wt, spread((0.0_dp, 0.0_dp), 1, size(x, 1)), x, w)
   end subroutine rand_r
 
   !> w_j = z_j (A x)_j + (B x)_j for the species parameters A, B (amplitude coordinates): X(z) = z A + B in one pass
@@ -151,6 +196,10 @@ contains
         cycle
       end if
       kap = op%ncl(i); l0 = op%lst(i) + 1
+      if (op%corr) then                                    ! correlated medium (asr_augcls)
+        do l = 1, 9; w(:, j0 + l) = (zs * wa(l, 1, 1, kap) + wb(l, 1, 1, kap)) * x(:, j0 + l); end do
+        cycle
+      end if
       do l = 1, 9; w(:, j0 + l) = (zs * wa(l, l0, l0, kap) + wb(l, l0, l0, kap)) * x(:, j0 + l); end do
       do k = 1, op%nsc(kap)
         if (k == l0 .or. op%flipr(k, i) == 0) cycle
@@ -162,6 +211,7 @@ contains
       end do
     end do
     !$omp end parallel do
+    if (op%corr) call corr_add(op, wa, wb, zs, x, w)
   end subroutine rand_lin_amp
 
   !> t2 = S t1 (amplitude coordinates): on-site block and one 9 x 9 bond block per neighbour slot, both of the site type of the

@@ -55,6 +55,23 @@
 !>
 !> Route: H^(2) (route = 'edc') or the full ASA (route = 'ed3').  The screened Coulomb part of the pair table comes from
 !> asr_screening::screen_shells.
+!>
+!> Chemical-potential derivative (option mu_derivative).  The integrand Tr[G dH/dlambda] does not depend on mu; mu enters only
+!> through f.  So
+!>     d/dmu dOmega/dlambda = int (-df/dE) [-(1/pi) Im Tr[G dH/dlambda]] dE = -(1/pi) Im sum_j w_j Tr[G(z_j) dH/dlambda]
+!> on the thermal window of asr_contour::contour_nodes_fermi_dos (fermi_kt > 0; 48 + 2 npole energies, about two thirds of
+!> the Fermi contour and the weight-below pass).  The same path integral gives dU(c, s)/dmu.
+!>
+!> Fermi-level shift of a state with short-range order.  Omega(mu) is linear in the configuration measure.  With pair
+!> probabilities P(c, s) = x_c y_s (1 - alpha(c, s)) on a pair type, and the marginals of alpha zero, the pair part changes by
+!>     Delta Omega = - m sum_{c,s} x_c y_s alpha(c, s) U(c, s)      per site,
+!> m = pairs of the type per site (f z / 2 on one sublattice, f z between two; f the site fraction of the origin's sublattice,
+!> z the multiplicity).  Site terms of U drop out (the marginals of alpha vanish).  At fixed mu the electron count changes by
+!>     Delta N = - d Delta Omega / dmu = m sum_{c,s} x_c y_s alpha(c, s) dU(c, s)/dmu        (epi_fermi_count),
+!> and at fixed electron count mu moves by Delta mu = - sum over pair types of Delta N / D_T(E_F), D_T the thermal DOS per site.
+!> This is exact to first order in alpha.  Through Delta mu the pair interaction of the correlated alloy at fixed electron
+!> count is U(alpha) = U + dU/dmu Delta mu + (the fixed-mu terms of the correlated medium), and the free energy gets the term
+!> (Delta N)^2 / (2 D_T) per site.  Binary, one sublattice, U(B, B) = U: Delta mu = (z/2) x (1 - x) alpha dU/dmu / D_T.
 module asr_epi
   use asr_kinds, only: dp
   use asr_augcls, only: class_alloy_t, augcls_op, augcls_hp_c, augcls_rand_c, augcls_project_c
@@ -73,6 +90,7 @@ module asr_epi
   public :: epi_pair_ops_c, epi_pair_list_c
   public :: epi_work_init, epi_start, epi_blocks, epi_blocks_blk, epi_exchange, epi_skip, epi_mirror
   public :: epi3_setup, epi3_start, epi3_integrand
+  public :: epi_fermi_count, epi_pairs_per_site
 
   integer, parameter :: orb_l(9) = [0, 1, 1, 1, 2, 2, 2, 2, 2]
 
@@ -116,9 +134,36 @@ module asr_epi
     real(dp) :: wr = 0.0_dp                                !! screening kernel W(R) (Ry / e^2)
     real(dp) :: tail = 0.0_dp                              !! largest relative mismatch of X1 between the two chains
     real(dp), allocatable :: uband(:, :), ues(:, :)        !! U(k, k') (Ry): species k of kap on the origin, k' of kap2 on the partner
+    real(dp), allocatable :: dudmu(:, :)                   !! dU_band(k, k')/dmu (dimensionless); allocated with mu_derivative only
   end type epi_table_t
 
 contains
+
+  !> Pairs of one pair type per site of the crystal: f z / 2 on one sublattice (each pair counted once), f z between two
+  !> sublattices (the pair type is listed once, from the lower sublattice).  f: site fraction of the origin's sublattice.
+  pure real(dp) function epi_pairs_per_site(f, mult, same) result(m)
+    real(dp), intent(in) :: f
+    integer, intent(in) :: mult
+    logical, intent(in) :: same
+    m = f * real(mult, dp)
+    if (same) m = 0.5_dp * m
+  end function epi_pairs_per_site
+
+  !> Change of the electron count per site at fixed mu from the short-range order of one pair type (module header):
+  !>     Delta N = m sum_{c,s} x_c y_s alpha(c, s) dU(c, s)/dmu.
+  !> alpha: the full Warren-Cowley table (diagonal included; marginals zero), x, y: concentrations of the origin's and the
+  !> partner's sublattice, m: epi_pairs_per_site.
+  pure real(dp) function epi_fermi_count(dudmu, x, y, alpha, m) result(dn)
+    real(dp), intent(in) :: dudmu(:, :), x(:), y(:), alpha(:, :), m
+    integer :: c, s
+    dn = 0.0_dp
+    do s = 1, size(y)
+      do c = 1, size(x)
+        dn = dn + x(c) * y(s) * alpha(c, s) * dudmu(c, s)
+      end do
+    end do
+    dn = m * dn
+  end function epi_fermi_count
 
   !> H^(2) parameters of a species from its potential parameters pp (any representation) and the screening alpha
   pure function epi_species(pp, alpha) result(par)

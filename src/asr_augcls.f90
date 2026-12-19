@@ -20,12 +20,21 @@
 !> An entry -1 is a neighbour outside the site cluster (asr_crystal_graph): the closure stops with an error if it needs one, and
 !> a link to it is left out (the node beyond the edge cannot be in the node set).  On a Bravais graph there is one type and every
 !> site has every slot.
+!>
+!> Correlated medium (argument cmed of the builder, rank 1 only): the configuration functions are orthonormal in a measure with
+!> pair correlations (asr_corrmed).  A site operator then couples the node (R, k) to (R, l) for flips k, l near R as well.  These
+!> couplings replace the flip table in the random operators.  They stay on one site, so they are kept as one dense matrix per
+!> representative site and basis function (corr_blocks_t): rows = the nodes on the site, columns = the configurations they couple
+!> to.  The kernels gather the amplitudes of the columns once and multiply with dgemm.  The node set is the one of the random
+!> medium; a coupling to a node outside it is left out (symmetric).
 module asr_augcls
   use asr_kinds, only: dp
   use asr_operator, only: linop
   use asr_augspace, only: graph_t, store_t, store_init, find_or_add, find_state
   !$ use omp_lib, only: omp_get_max_threads
   use asr_chain, only: chain_vec_par
+  use asr_lapack, only: dgemm
+  use asr_corrmed, only: corr_medium_t, corr_work_t, corr_init, corr_site, corr_fun
   implicit none
   private
   public :: augn_basis, class_alloy_t, augcls_op, build_augcls_operator, augcls_set_start, augcls_set_params, augcls_freeze_site, &
@@ -41,6 +50,15 @@ module asr_augcls
     real(dp), allocatable :: block(:, :, :, :)                    !! block(l, l', slot, type) = S_{R, R + bvec(slot)}, R of the type
     real(dp), allocatable :: block0(:, :, :)                      !! block0(l, l', type) = S_{R, R} (zero if not allocated)
   end type class_alloy_t
+
+  !> Couplings of the correlated medium.  Site group s has the rows rnode(rptr(s) : rptr(s+1)-1) and the columns
+  !> cnode, cgop(cptr(s) : cptr(s+1)-1) (links: representative node and operation).  Its matrices <row| phi_b(R) |column>, b = 2 ..
+  !> nb(s) (basis index as in mt), follow each other in val from vptr(s) on.
+  type :: corr_blocks_t
+    integer :: ng = 0, ncoup = 0, mrow = 0, mcol = 0             !! groups, non-zero couplings, largest group
+    integer, allocatable :: rptr(:), cptr(:), rnode(:), cnode(:), cgop(:), nb(:), kcl(:), vptr(:)
+    real(dp), allocatable :: val(:)
+  end type corr_blocks_t
 
   type, extends(linop) :: augcls_op
     integer :: nn = 0, nl = 9, nslot = 0, nop = 1, nsmax = 1, ncls = 0, nsp = 0, start_l = 1, ntype = 1
@@ -62,6 +80,9 @@ module asr_augcls
     real(dp), allocatable :: csg(:, :)                            !! csg(l, g) = chi(g) sg(l, g); set chi with augcls_set_chi only
     integer, pointer, contiguous :: stab_ptr(:) => null(), stab(:) => null()   !! stabiliser of node i: stab(stab_ptr(i):stab_ptr(i+1)-1)
     real(dp), pointer :: wk(:, :) => null()
+    logical :: corr = .false.                                     !! correlated medium: the couplings cb replace the flip table
+    type(corr_blocks_t), pointer :: cb => null()
+    real(dp) :: corr_lmin = 1.0_dp, corr_lmax = 1.0_dp            !! extreme eigenvalues of the metric of the configuration functions
   contains
     procedure :: apply => augcls_apply
     procedure :: dim => augcls_dim
@@ -179,6 +200,7 @@ contains
     type(augcls_op), intent(inout) :: op
     integer, intent(in) :: kap
     real(dp), intent(in) :: conc(:)
+    if (op%corr) error stop 'augcls_set_class_conc: not available for a correlated medium'
     if (size(conc) /= op%nsc(kap)) error stop 'augcls_set_class_conc: wrong number of concentrations'
     if (any(conc < 0.0_dp) .or. abs(sum(conc) - 1.0_dp) > 1.0e-8_dp) error stop 'augcls_set_class_conc: concentrations'
     call class_mt(conc, op%mt(:, :, :, kap))
@@ -391,6 +413,10 @@ contains
         cycle
       end if
       kap = self%ncl(i); l0 = self%lst(i) + 1
+      if (self%corr) then                                  ! xi_0 here, the couplings below
+        w(9 * (i - 1) + 1:9 * i) = wt(:, 1, 1, kap) * x(9 * (i - 1) + 1:9 * i)
+        cycle
+      end if
       acc = wt(:, l0, l0, kap) * x(9 * (i - 1) + 1:9 * i)
       do k = 1, self%nsc(kap)
         if (k == l0 .or. self%flipr(k, i) == 0) cycle
@@ -400,7 +426,63 @@ contains
       w(9 * (i - 1) + 1:9 * i) = acc
     end do
     !$omp end parallel do
+    if (self%corr) then
+      !$omp parallel do schedule(dynamic, 8)
+      do i = 1, self%cb%ng; call corr_group(self, i, wt, x, w); end do
+      !$omp end parallel do
+    end if
   end subroutine apply_rand
+
+  !> w = w + sum_b xi_b phi_b(R) x for the nodes of site group s, xi_b = wt(:, 1, b, class) (amplitude coordinates)
+  subroutine corr_group(op, s, wt, x, w)
+    class(augcls_op), intent(in) :: op
+    integer, intent(in) :: s
+    real(dp), intent(in) :: wt(:, :, :, :), x(:)
+    real(dp), intent(inout) :: w(:)
+    real(dp) :: y(9, op%cb%mcol), z(9, op%cb%mrow)
+    integer :: k, b, j0, nr, nc, v
+    associate (cb => op%cb)
+      nr = cb%rptr(s + 1) - cb%rptr(s); nc = cb%cptr(s + 1) - cb%cptr(s); v = cb%vptr(s)
+      if (nc == 0) return
+      do k = 1, nc; call at_link(op, x, cb%cnode(cb%cptr(s) + k - 1), cb%cgop(cb%cptr(s) + k - 1), y(:, k)); end do
+      do b = 2, cb%nb(s)
+        call dgemm('N', 'T', 9, nr, nc, 1.0_dp, y, 9, cb%val(v), nr, 0.0_dp, z, 9); v = v + nr * nc
+        do k = 1, nr
+          j0 = 9 * (cb%rnode(cb%rptr(s) + k - 1) - 1)
+          w(j0 + 1:j0 + 9) = w(j0 + 1:j0 + 9) + wt(:, 1, b, cb%kcl(s)) * z(:, k)
+        end do
+      end do
+    end associate
+  end subroutine corr_group
+
+  !> as corr_group for complex vectors in normalised coordinates, xi_b = wr + i wi
+  subroutine corr_group_c(op, s, wr, wi, x, w)
+    class(augcls_op), intent(in) :: op
+    integer, intent(in) :: s
+    real(dp), intent(in) :: wr(:, :, :, :), wi(:, :, :, :)
+    complex(dp), intent(in) :: x(:)
+    complex(dp), intent(inout) :: w(:)
+    real(dp) :: y(9, 2, op%cb%mcol), z(9, 2, op%cb%mrow)
+    complex(dp) :: t(9)
+    integer :: k, b, j0, nr, nc, v, i
+    associate (cb => op%cb)
+      nr = cb%rptr(s + 1) - cb%rptr(s); nc = cb%cptr(s + 1) - cb%cptr(s); v = cb%vptr(s)
+      if (nc == 0) return
+      do k = 1, nc
+        i = cb%cnode(cb%cptr(s) + k - 1)
+        call at_link_c(op, x, i, cb%cgop(cb%cptr(s) + k - 1), t)
+        y(:, 1, k) = real(t, dp) / op%sq(i); y(:, 2, k) = aimag(t) / op%sq(i)
+      end do
+      do b = 2, cb%nb(s)
+        call dgemm('N', 'T', 18, nr, nc, 1.0_dp, y, 18, cb%val(v), nr, 0.0_dp, z, 18); v = v + nr * nc
+        do k = 1, nr
+          i = cb%rnode(cb%rptr(s) + k - 1); j0 = 9 * (i - 1)
+          w(j0 + 1:j0 + 9) = w(j0 + 1:j0 + 9) &
+            + op%sq(i) * cmplx(wr(:, 1, b, cb%kcl(s)), wi(:, 1, b, cb%kcl(s)), dp) * cmplx(z(:, 1, k), z(:, 2, k), dp)
+        end do
+      end do
+    end associate
+  end subroutine corr_group_c
 
   !> w = X x in normalised coordinates, real parameters par(l, species) (public)
   subroutine augcls_rand(self, par, x, w)
@@ -433,6 +515,10 @@ contains
         cycle
       end if
       kap = self%ncl(i); l0 = self%lst(i) + 1
+      if (self%corr) then
+        w(9 * (i - 1) + 1:9 * i) = cmplx(wr(:, 1, 1, kap), wi(:, 1, 1, kap), dp) * x(9 * (i - 1) + 1:9 * i)
+        cycle
+      end if
       acc = cmplx(wr(:, l0, l0, kap), wi(:, l0, l0, kap), dp) * xi
       do k = 1, self%nsc(kap)
         if (k == l0 .or. self%flipr(k, i) == 0) cycle
@@ -443,6 +529,11 @@ contains
       w(9 * (i - 1) + 1:9 * i) = self%sq(i) * acc
     end do
     !$omp end parallel do
+    if (self%corr) then
+      !$omp parallel do schedule(dynamic, 8)
+      do i = 1, self%cb%ng; call corr_group_c(self, i, wr, wi, x, w); end do
+      !$omp end parallel do
+    end if
   end subroutine augcls_rand_c
 
   !> hx = c x + D S D x   (amplitude coordinates)
@@ -581,6 +672,7 @@ contains
     if (associated(op%stab_ptr)) deallocate (op%stab_ptr)
     if (associated(op%stab)) deallocate (op%stab)
     if (associated(op%wk)) deallocate (op%wk)
+    if (associated(op%cb)) deallocate (op%cb)
     op%nn = 0
   end subroutine augcls_free
 
@@ -593,7 +685,8 @@ contains
   !> exists only inside this routine, so the lookup is done here (asr_spectral).
   !> stype (optional): site type of every graph site, the last index of mdl%block and mdl%block0 (default: one type).  The
   !> operations may permute the types (a site operation of a cation site can exchange two anion sites).
-  subroutine build_augcls_operator(g, mdl, cls, perm, dmat, start, maxlevel, op, maxrank, flippable, tsite, tnode, tgop, stype)
+  !> cmed (optional): pair correlations of the flippable sites, invariant under the group; needs maxrank = 1 (module header).
+  subroutine build_augcls_operator(g, mdl, cls, perm, dmat, start, maxlevel, op, maxrank, flippable, tsite, tnode, tgop, stype, cmed)
     type(graph_t), intent(in) :: g
     type(class_alloy_t), intent(in) :: mdl
     integer, intent(in) :: cls(:), perm(:, :), start, maxlevel
@@ -604,6 +697,7 @@ contains
     integer, intent(in), optional :: tsite(:)
     integer, allocatable, intent(out), optional :: tnode(:, :), tgop(:, :)
     integer, intent(in), optional :: stype(:)
+    type(corr_medium_t), intent(in), optional :: cmed
     type(store_t) :: st
     logical, allocatable :: canflip(:)
     integer, allocatable :: c0(:), cfg0(:), sites(:), cc(:), tmp(:), ccf(:), nst(:), c2(:), nstbn(:)
@@ -637,6 +731,7 @@ contains
     op%ntype = nty
     nsm = maxval(mdl%nsc)
     rkmax = huge(1); if (present(maxrank)) rkmax = maxrank
+    if (present(cmed) .and. rkmax /= 1) error stop 'build_augcls_operator: the correlated medium needs maxrank = 1'
     allocate (canflip(g%n)); canflip = .true.
     if (present(flippable)) canflip = flippable
     allocate (nst(g%n))
@@ -818,7 +913,98 @@ contains
         end do
       end do
     end if
+    if (present(cmed)) call corr_tables()
     allocate (op%wk(9 * st%n, 8))
     call augcls_set_start(op, 1, dmat)
+  contains
+    !> Couplings of the correlated medium (asr_corrmed): one group per representative site, its nodes are the rows.  The columns
+    !> are looked up as the flip links are.  Couplings below cmed%tol are zero, columns without a coupling are left out.
+    subroutine corr_tables()
+      type :: grp_t
+        integer, allocatable :: rn(:), cn(:), cg(:)
+        real(dp), allocatable :: v(:, :, :)
+      end type grp_t
+      type(grp_t), allocatable :: gr(:)
+      type(corr_work_t) :: cw
+      real(dp), allocatable :: phi(:, :, :), ph(:, :), gam(:, :, :)
+      integer, allocatable :: fs(:), rs(:), kf(:), first(:), next(:), cfg(:), cn(:), fsite_of(:), fst_of(:), inv(:), kr(:)
+      logical, allocatable :: mark(:), seen(:)
+      integer :: i, k, l, a, r, ia, j, n, nr, nc, cs, osz, gb, ng
+      allocate (phi(nsm, nsm, mdl%ncls)); phi = 0.0_dp
+      do k = 1, mdl%ncls
+        if (any(mdl%conc(1:mdl%nsc(k), k) <= 0.0_dp)) error stop 'build_augcls_operator: correlated medium with a zero concentration'
+        call augn_basis(mdl%conc(1:mdl%nsc(k), k), ph)
+        phi(1:mdl%nsc(k), 1:mdl%nsc(k), k) = ph
+      end do
+      allocate (mark(g%n), seen(g%n), first(g%n), next(st%n)); mark = .false.; seen = .false.; first = 0; next = 0
+      do i = st%n, 1, -1                                                ! flipped sites of the unreduced set; nodes per site
+        r = st%site(i); next(i) = first(r); first(r) = i; seen(r) = .true.
+        if (st%len(i) > 0) mark(perm(st%data(st%start(i)) / nsm, :)) = .true.
+      end do
+      fs = pack([(i, i=1, g%n)], mark)
+      call corr_init(cmed, cls, mdl%nsc, mdl%conc, phi, fs, cw)
+      op%corr_lmin = cw%lmin; op%corr_lmax = cw%lmax
+      allocate (fsite_of(cw%nfun), fst_of(cw%nfun))
+      do i = 1, size(fs); do a = 1, cw%nst(i)
+        fsite_of(cw%off(i) + a) = fs(i); fst_of(cw%off(i) + a) = a
+      end do; end do
+      rs = pack([(i, i=1, g%n)], seen .and. mark)                       ! sites outside mark do not flip: X_R is not random there
+      ng = size(rs)
+      allocate (gr(ng))
+      !$omp parallel do schedule(dynamic) private(r, kf, gam, inv, cn, cs, cfg, osz, gb, i, k, l, j, n, nr, nc, kr)
+      do ia = 1, ng
+        r = rs(ia)
+        call corr_site(cmed, cw, r, kf, gam)
+        where (abs(gam) <= cmed%tol) gam = 0.0_dp
+        n = size(kf)
+        allocate (inv(0:cw%nfun)); inv = -1; inv(0) = 0
+        do l = 1, n; inv(kf(l)) = l; end do
+        nr = 0; i = first(r)
+        do while (i > 0); nr = nr + 1; i = next(i); end do
+        allocate (gr(ia)%rn(nr), kr(nr)); nr = 0; i = first(r)           ! rows: nodes with a function that couples at all
+        do while (i > 0)
+          k = 0
+          if (st%len(i) > 0) k = corr_fun(cw, st%data(st%start(i)) / nsm, mod(st%data(st%start(i)), nsm))
+          k = inv(k)
+          if (k >= 0) then; nr = nr + 1; gr(ia)%rn(nr) = i; kr(nr) = k; end if
+          i = next(i)
+        end do
+        gr(ia)%rn = gr(ia)%rn(1:nr); kr = kr(1:nr)
+        allocate (gr(ia)%cn(n + 1), gr(ia)%cg(n + 1), gr(ia)%v(nr, n + 1, size(gam, 3))); nc = 0
+        do l = 0, n
+          if (all(gam(kr, l, :) == 0.0_dp)) cycle
+          if (l == 0) then
+            cfg = [integer ::]
+          else
+            cfg = [fsite_of(kf(l)) * nsm + fst_of(kf(l))]
+          end if
+          call canon_node(perm, nop, nsm, r, cfg, cs, cn, osz, gb)
+          j = find_state(st, cs, cn)
+          if (j <= 0) cycle
+          nc = nc + 1; gr(ia)%cn(nc) = j; gr(ia)%cg(nc) = gb; gr(ia)%v(:, nc, :) = gam(kr, l, :)
+        end do
+        gr(ia)%cn = gr(ia)%cn(1:nc); gr(ia)%cg = gr(ia)%cg(1:nc); gr(ia)%v = gr(ia)%v(:, 1:nc, :)
+        deallocate (inv, kr)
+      end do
+      !$omp end parallel do
+      allocate (op%cb)
+      associate (cb => op%cb)
+        cb%ng = ng
+        allocate (cb%rptr(ng + 1), cb%cptr(ng + 1), cb%vptr(ng + 1), cb%nb(ng), cb%kcl(ng)); cb%rptr(1) = 1; cb%cptr(1) = 1; cb%vptr(1) = 1
+        do ia = 1, ng
+          nr = size(gr(ia)%rn); nc = size(gr(ia)%cn)
+          cb%rptr(ia + 1) = cb%rptr(ia) + nr; cb%cptr(ia + 1) = cb%cptr(ia) + nc; cb%vptr(ia + 1) = cb%vptr(ia) + size(gr(ia)%v)
+          cb%nb(ia) = size(gr(ia)%v, 3) + 1; cb%kcl(ia) = cls(rs(ia)); cb%mrow = max(cb%mrow, nr); cb%mcol = max(cb%mcol, nc)
+          cb%ncoup = cb%ncoup + count(gr(ia)%v /= 0.0_dp)
+        end do
+        allocate (cb%rnode(cb%rptr(ng + 1) - 1), cb%cnode(cb%cptr(ng + 1) - 1), cb%cgop(cb%cptr(ng + 1) - 1), cb%val(cb%vptr(ng + 1) - 1))
+        do ia = 1, ng
+          cb%rnode(cb%rptr(ia):cb%rptr(ia + 1) - 1) = gr(ia)%rn
+          cb%cnode(cb%cptr(ia):cb%cptr(ia + 1) - 1) = gr(ia)%cn; cb%cgop(cb%cptr(ia):cb%cptr(ia + 1) - 1) = gr(ia)%cg
+          cb%val(cb%vptr(ia):cb%vptr(ia + 1) - 1) = reshape(gr(ia)%v, [size(gr(ia)%v)])
+        end do
+      end associate
+      op%corr = .true.
+    end subroutine corr_tables
   end subroutine build_augcls_operator
 end module asr_augcls

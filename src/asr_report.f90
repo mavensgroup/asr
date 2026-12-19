@@ -125,6 +125,7 @@ module asr_report
     real(dp) :: dist = 0.0_dp, wr = 0.0_dp, tail = 0.0_dp            !! Bohr; W(R) Ry/e^2; X1 mismatch of the two chains
     character(len=8), allocatable :: spec1(:), spec2(:)
     real(dp), allocatable :: uband(:, :), ues(:, :)                  !! Ry
+    real(dp), allocatable :: dudmu(:, :)                             !! dU_band/dmu ([epi] mu_derivative)
   end type rep_epi_pair_t
 
   !> effective pair interactions after the SCF (asr_epi, [epi])
@@ -134,6 +135,10 @@ module asr_report
     integer :: nlam = 0, eblock = 0
     logical :: sym = .false., below_ok = .true.
     real(dp) :: wbelow = 0.0_dp                  !! largest weight of a path site below the contour bottom (e)
+    logical :: dmu = .false.                     !! dU_band/dmu computed (mu_derivative)
+    real(dp) :: dos_t = 0.0_dp                   !! thermal DOS D_T(E_F) per site (states/Ry), the denominator of the Fermi shift
+    logical :: corr = .false.                                         !! medium with short-range order ([epi] medium)
+    real(dp) :: corr_lmin = 1.0_dp, corr_lmax = 1.0_dp                !! extreme eigenvalues of its metric
     type(rep_epi_pair_t), allocatable :: pair(:)
   end type rep_epi_t
 
@@ -1887,6 +1892,15 @@ contains
     call kv(u, 'weight below bottom', trim(esf(r%epi%wbelow, 2)) // ' e (largest over the path; must vanish)')
     if (r%epi%eblock > 0) call kv(u, 'energy_block', trim(itoa(r%epi%eblock)) // ' (pair chains in blocks of energies)')
     if (r%epi%sym) call kv(u, 'symmetric', 'true: U(c, s) for s >= c only, U(s, c) = U(c, s) (no error measure)')
+    if (r%epi%corr) call kv(u, 'medium', 'correlated (rank 1): the sites around the pair have the short-range order of the input; ' // &
+      'metric eigenvalues ' // trim(ftoa(r%epi%corr_lmin, 4)) // ' to ' // trim(ftoa(r%epi%corr_lmax, 4)))
+    if (r%epi%dmu) then
+      call kv(u, 'mu_derivative', 'dU_band/dmu (mRy per mRy) on the thermal window; thermal DOS ' // &
+        trim(ftoa(r%epi%dos_t, 4)) // ' /site/Ry')
+      call write_wrapped(u, '', 'Fermi-level shift of a state with short-range order alpha, at fixed electron count: ' // &
+        'Delta mu = -(1/D_T) sum over pair types of m sum_{c,s} x_c y_s alpha(c,s) dU(c,s)/dmu, m the pairs per site ' // &
+        '(asr_epi).  Then U(alpha) = U + dU/dmu Delta mu at fixed mu of the medium.', '')
+    end if
     if (.not. r%epi%below_ok) call wline(u, ' WARNING: a path species has states below the contour bottom')
     do i = 1, size(r%epi%pair)
       associate (t => r%epi%pair(i))
@@ -1910,6 +1924,7 @@ contains
         call urows('band', t%uband)
         call urows('screened Coulomb', t%ues)
         call urows('total', ut)
+        if (allocated(t%dudmu)) call urows('dU band/dmu', t%dudmu, 1.0_dp)
         if (trim(t%sub1) == trim(t%sub2) .and. n1 == n2) then
           call wline(u, '   V(p, q) (mRy)          band   screened      total  |U(p,q)-U(q,p)| band')
           do c = 1, n1
@@ -1929,15 +1944,18 @@ contains
       'Their difference measures the error of the chains and of the path quadrature.  It exists for pairs of two species ' // &
       'other than the reference species only (three or more species on the sublattice).', '')
   contains
-    subroutine urows(tag, a)
+    subroutine urows(tag, a, scale)
       character(len=*), intent(in) :: tag
       real(dp), intent(in) :: a(:, :)
+      real(dp), intent(in), optional :: scale
       integer :: k, j
+      real(dp) :: sc
       character(len=256) :: ln
+      sc = 1.0e3_dp; if (present(scale)) sc = scale
       do k = 1, size(a, 1)
         ln = '   ' // lj(tag, 17) // lj(r%epi%pair(i)%spec1(k), 6)
         do j = 1, size(a, 2)
-          write (ln(len_trim(ln) + 1:), '(f10.4)') nz(1.0e3_dp * a(k, j), 4)
+          write (ln(len_trim(ln) + 1:), '(f10.4)') nz(sc * a(k, j), 4)
         end do
         call wline(u, ln)
       end do
@@ -1955,10 +1973,13 @@ contains
     type(rep_epi_t), intent(in) :: e
     integer :: i, n
     write (u, '(a)') '  "epi": {'
+    write (u, '(a,a,a)') '    "medium": "', trim(merge('correlated', 'random    ', e%corr)), '",'
     write (u, '(a,a,a)') '    "file": "', trim(json_escape(e%file)), '",'
     write (u, '(a,i0,a,a,a,i0,a)') '    "lambda_points": ', e%nlam, ', "symmetric": ', trim(merge('true ', 'false', e%sym)), &
       ', "energy_block": ', e%eblock, ','
     write (u, '(a,es24.16,a)') '    "wbelow_e": ', e%wbelow, ','
+    write (u, '(a,a,a,es24.16,a)') '    "mu_derivative": ', trim(merge('true ', 'false', e%dmu)), ', "thermal_dos_per_ry": ', &
+      e%dos_t, ','
     n = 0
     if (allocated(e%pair)) n = size(e%pair)
     if (n == 0) then
@@ -1982,7 +2003,12 @@ contains
           write (u, '(a,a,a)') '        "species_origin": [', slist(t%spec1), '],'
           write (u, '(a,a,a)') '        "species_partner": [', slist(t%spec2), '],'
           call mat('u_band_ry', t%uband, ',')
-          call mat('u_es_ry', t%ues, '')
+          if (allocated(t%dudmu)) then
+            call mat('u_es_ry', t%ues, ',')
+            call mat('du_band_dmu', t%dudmu, '')
+          else
+            call mat('u_es_ry', t%ues, '')
+          end if
           write (u, '(a,a)') '      }', trim(merge(',', ' ', i < n))
         end associate
       end do

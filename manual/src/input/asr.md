@@ -133,6 +133,9 @@ generalised ASA problem of the SCF.
 | `shells` | `0` | Coordination shells per sublattice. `0` switches the calculation off |
 | `lambda_points` | `4` | Gauss–Legendre nodes of the species path |
 | `symmetric` | `false` | `true`: on one sublattice only \(U(c,s)\) with \(s\ge c\) is computed, and \(U(s,c)=U(c,s)\) is copied |
+| `mu_derivative` | `false` | `true`: also \(\partial U_\mathrm{band}/\partial\mu\), the input of the Fermi-level shift of a state with short-range order. Needs `fermi_kt > 0` |
+| `medium` | `random` | `correlated`: the sites around the pair have short-range order, given by `[[epi.sro]]`. Needs `rank = 1` |
+| `medium_tol` | `1e-6` | Correlated medium: on-site couplings below this value are dropped. The cost grows with the number of couplings per node, which the log lists |
 | `file` | `epi.toml` | Pair tables (TOML) |
 
 The run computes the pair table \(U(c,s)\) for every pair type after the SCF.
@@ -171,7 +174,7 @@ The table has two parts.
 `asr.out` lists both parts and their sum. \(U(p,q)\) and \(U(q,p)\) come from
 different chains. Their difference measures the error of the chains and of the path
 quadrature. The chains run the full `recursion_steps`. The medium around the pair is
-uncorrelated, also in a run with `[[sro]]`.
+uncorrelated, also in a run with `[[sro]]`, unless `medium = "correlated"`.
 
 Cost. One pair type needs
 \((n_1-1)\times\) `lambda_points` \(\times\,n_2\times 9\times 2\) chains per
@@ -197,3 +200,66 @@ shell. Use MPI for alloys with four or more species. Three settings reduce the c
 
 `epi.toml` holds one `[[pair]]` table per pair type, energies in Ry. Any Monte Carlo
 code of the pair model \(E=\sum_{i<j}U(s_i,s_j)\) can read it.
+
+**Correlated medium (`medium = "correlated"`).** The sites around the pair then have
+pair correlations instead of random occupations. They do not depend on the two species
+of the pair. The correlations are Warren–Cowley parameters, one `[[epi.sro]]` entry per
+shell, with the keys and the sign convention of `[[sro]]`. `shell` can be 1 to 20 and
+counts the coordination shells of the first sublattice, sites of all sublattices
+included. Without `[[epi.sro]]` the entries of `[[sro]]` are used.
+
+```toml
+[epi]
+shells = 2
+medium = "correlated"
+
+[[epi.sro]]
+shell = 1
+pairs = [["A", "B", 0.10]]
+
+[[epi.sro]]
+shell = 2
+pairs = [["A", "B", -0.05]]
+```
+
+The potentials and the chemical potential are those of the SCF run. Only the
+configuration average of the pair calculation changes. It is the projection of the
+average over the correlated measure on the rank-1 configuration functions
+([[asr_corrmed]]). Correlations of three distinct sites follow from the pair
+correlations to leading order. With all parameters zero the result is that of the
+random medium.
+
+The parameters of all shells together must belong to a possible alloy: the structure
+factor \(S(\mathbf q)=1+\sum_n\alpha_n\sum_{\mathbf R\in n}e^{i\mathbf q\cdot\mathbf R}\) must be
+positive. The run stops if it is not. The log lists the extreme eigenvalues of the
+metric, which lie within the range of \(S(\mathbf q)\). Values far from 1 mean strong
+correlations. The rank-1 truncation is then less reliable. Its error vanishes for weak
+disorder. At strong disorder it can reach half of the change that the correlations
+make. Use the option for that change, and check it against a larger calculation before
+a quantitative statement.
+
+**Fermi-level shift (`mu_derivative = true`).** The table \(U\) belongs to the
+random alloy at its chemical potential \(\mu\). Short-range order changes the
+number of electrons at fixed \(\mu\). At fixed electron count \(\mu\) therefore
+moves, and the pair interactions move with it. The grand potential is linear in the
+configuration probabilities. A pair type with pair probabilities
+\(P(c,s)=x_c y_s\,[1-\alpha(c,s)]\) changes the electron count per site at fixed
+\(\mu\) by
+
+\[
+\Delta N = m\sum_{c,s} x_c\,y_s\,\alpha(c,s)\,\frac{\partial U(c,s)}{\partial\mu}.
+\]
+
+\(m\) is the number of such pairs per site. It is \(fz/2\) on one sublattice and
+\(fz\) between two sublattices, with \(f\) the site fraction of the origin's
+sublattice and \(z\) the multiplicity. The chemical potential at fixed electron
+count moves by \(\Delta\mu=-\sum\Delta N/D_T\), summed over the pair types.
+\(D_T\) is the thermal DOS per site at \(E_F\). To first order in \(\alpha\) the
+pair interaction of the ordered state is then \(U+(\partial U/\partial\mu)\,\Delta\mu\),
+plus the terms of the correlated medium at fixed \(\mu\). `medium = "correlated"`
+computes these. For a binary alloy on one sublattice,
+\(\Delta\mu=\tfrac{z}{2}\,x(1-x)\,\alpha\,(\partial U/\partial\mu)/D_T\).
+The derivative uses the thermal window of \(D_T\): 48 energies on a line and two per
+Matsubara pole. With the default `contour_points` this adds about two thirds to the
+cost of the pair tables. `epi.toml` then
+holds `du_band_dmu` for every pair type and `thermal_dos` and `fermi_kt` in its header.

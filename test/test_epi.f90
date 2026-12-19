@@ -14,7 +14,9 @@
 !>  (D3) route ed3: as (D) for the full-ASA secular matrix K(z) = eps - h + u h + h u - h Q h (dense, unscaled) with the
 !>      trace formula of epi3_integrand and the chains of asr_ed3;
 !>  (T3) route ed3: the Fermi contour of the ed3 chains equals sum_i f(e_i) de_i/dlambda of the generalised eigenproblem
-!>      H x = e O x (dense, ordered medium).
+!>      H x = e O x (dense, ordered medium);
+!>  (M) mu derivative: the thermal window of the chains equals d/dmu of the exact dOmega/dlambda (central difference), and
+!>      epi_fermi_count gives the binary Fermi shift (z/2) x (1 - x) alpha dU/dmu / D_T.
 program test_epi
   use asr_kinds, only: dp, pi
   use asr_augspace, only: graph_t
@@ -496,6 +498,35 @@ contains
     end do
     print '(a,f8.4,a,i0,a,2f14.9)', '  mu = ', mu, '  contour nodes ', nq, ':  dOmega/dlambda from the chains, exact ', acc, dref
     call check_close(acc, dref, 1.0e-6_dp, 'dOmega/dlambda: Fermi contour of the chains == sum_i f(e_i) <i|dH/dlambda|i>')
+    ! (M) d/dmu on the thermal window (asr_epi header) against the central difference of the exact derivative
+    block
+      real(dp), parameter :: dmu = 2.0e-4_dp
+      complex(dp), allocatable :: zd(:), wd(:)
+      real(dp) :: dmref, dmch, al(2, 2), xx(2), dn
+      integer :: nd
+      nd = fermi_dos_nodes_count(npl, 48)
+      allocate (zd(nd), wd(nd))
+      call contour_nodes_fermi_dos(mu, kt, npl, 48, zd, wd)
+      dmref = (dense_d(spsite, 1, 3, 0.6_dp, 2, mu + dmu, kt) - dense_d(spsite, 1, 3, 0.6_dp, 2, mu - dmu, kt)) / (2.0_dp * dmu)
+      dmch = 0.0_dp
+      do j = 1, nd
+        dmch = dmch - aimag(wd(j) * chain_trace(op, mdl, d, 1, 3, 0.6_dp, 2, zd(j), 100)) / pi
+      end do
+      print '(a,2f14.9)', '  d/dmu dOmega/dlambda: thermal window of the chains, exact central difference ', dmch, dmref
+      call check(abs(dmref) > 1.0e-3_dp, 'the test mu derivative is not trivially small')
+      call check_close(dmch, dmref, 2.0e-6_dp * max(1.0_dp, abs(dmref)), &
+                       'd/dmu dOmega/dlambda: thermal window of the chains == exact central difference')
+      ! binary, one sublattice: U(B, B) = g only; alpha(A, B) = a, diagonal from the marginals
+      xx = [0.6_dp, 0.4_dp]
+      al = reshape([-xx(2) / xx(1) * 0.1_dp, 0.1_dp, 0.1_dp, -xx(1) / xx(2) * 0.1_dp], [2, 2])
+      uex = 0.0_dp; uex(2, 2) = 0.05_dp
+      dn = epi_fermi_count(uex(1:2, 1:2), xx, xx, al, epi_pairs_per_site(1.0_dp, 12, .true.))
+      call check_close(-dn / 7.0_dp, 6.0_dp * xx(1) * xx(2) * 0.1_dp * 0.05_dp / 7.0_dp, 1.0e-14_dp, &
+                       'epi_fermi_count: Delta mu = (z/2) x (1 - x) alpha dU/dmu / D_T (binary, one sublattice)')
+      dn = epi_fermi_count(uex(1:2, 1:2), xx, xx, al, epi_pairs_per_site(0.5_dp, 8, .false.))
+      call check_close(dn, -4.0_dp * xx(1) * xx(2) * 0.1_dp * 0.05_dp, 1.0e-14_dp, &
+                       'epi_pairs_per_site: f z pairs per site between two sublattices')
+    end block
     deallocate (cls, op%wk)
   end subroutine part_ti
 
