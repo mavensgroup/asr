@@ -64,6 +64,7 @@ contains
     complex(dp), intent(out), optional :: acoef(:), bcoef(:)
     integer, intent(out), optional :: mused
     complex(dp) :: ep(9, ed%ns), a(nlev), b(nlev), cc(nlev), gtry, gprev, ftmp, fa
+    real(dp) :: re(size(wk%u)), im(size(wk%u)), sre(size(wk%u)), sim(size(wk%u))
     integer :: k, l, i, m, nn, s
     nn = op%nn
     do s = 1, ed%ns
@@ -76,14 +77,14 @@ contains
     wk%u(iv) = (1.0_dp, 0.0_dp)
     a = 0.0_dp; b = 0.0_dp; cc = 0.0_dp; m = 0
     do k = 1, nlev
-      wk%re = real(wk%u); wk%im = aimag(wk%u)
-      call op%apply(wk%re, wk%sre)
-      call op%apply(wk%im, wk%sim)
+      re = real(wk%u); im = aimag(wk%u)
+      call op%apply(re, sre)
+      call op%apply(im, sim)
       call augn_rand_c(op, ep, wk%u, wk%dg)
       !$omp parallel do private(l)
       do i = 1, nn
         do l = 1, 9
-          wk%w(9 * (i - 1) + l) = cmplx(wk%sre(9 * (i - 1) + l), wk%sim(9 * (i - 1) + l), dp) + wk%dg(9 * (i - 1) + l)
+          wk%w(9 * (i - 1) + l) = cmplx(sre(9 * (i - 1) + l), sim(9 * (i - 1) + l), dp) + wk%dg(9 * (i - 1) + l)
         end do
       end do
       !$omp end parallel do

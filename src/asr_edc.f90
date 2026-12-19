@@ -6,7 +6,7 @@
 !> with T = 1 on the central site holds exactly as for the binary.  The chain is the complex-symmetric Lanczos of asr_edn.
 module asr_edc
   use asr_kinds, only: dp
-  use asr_augcls, only: class_alloy_t, augcls_op, augcls_rand_c, augcls_project_c, augcls_amp_c
+  use asr_augcls, only: class_alloy_t, augcls_op, augcls_apply_c, augcls_rand_c, augcls_project_c, augcls_amp_c
   use asr_lmto_ham, only: potpar_t, to_alpha, o_alpha
   use asr_chain, only: ed_depth_tol, ed_nchain, ed_nlev, cf_species, ed_project, chain_vec_par
   use asr_augblk, only: blk_work_t, blk_hamx, blk_project
@@ -23,7 +23,6 @@ module asr_edc
   end type edn_t
 
   type :: edn_work_t
-    real(dp), allocatable :: re(:), im(:), sre(:), sim(:)
     complex(dp), allocatable :: u(:), up(:), w(:), dg(:)
   end type edn_work_t
 
@@ -32,7 +31,7 @@ contains
   subroutine edn_work_init(wk, n)
     type(edn_work_t), intent(out) :: wk
     integer, intent(in) :: n
-    allocate (wk%re(n), wk%im(n), wk%sre(n), wk%sim(n), wk%u(n), wk%up(n), wk%w(n), wk%dg(n))
+    allocate (wk%u(n), wk%up(n), wk%w(n), wk%dg(n))
   end subroutine edn_work_init
 
   !> Species parameters of `mdl` (9 orbitals, nsp global species; classes, concentrations and blocks already present) for the
@@ -102,27 +101,17 @@ contains
     wk%u(iv) = (1.0_dp, 0.0_dp)
     a = 0.0_dp; b = 0.0_dp; cc = 0.0_dp; m = 0
     do k = 1, nlev
+      call augcls_apply_c(op, wk%u, wk%w)
+      call augcls_rand_c(op, ep, wk%u, wk%dg)
       ! element-wise loops: parallel inside a thread team (asr_chain::chain_vec_par), the same operations per element
       if (chain_vec_par) then
         !$omp parallel do
-        do i = 1, size(wk%u)
-          wk%re(i) = real(wk%u(i)); wk%im(i) = aimag(wk%u(i))
-        end do
-        !$omp end parallel do
-      else
-        wk%re = real(wk%u); wk%im = aimag(wk%u)
-      end if
-      call op%apply(wk%re, wk%sre)
-      call op%apply(wk%im, wk%sim)
-      call augcls_rand_c(op, ep, wk%u, wk%dg)
-      if (chain_vec_par) then
-        !$omp parallel do
         do i = 1, size(wk%w)
-          wk%w(i) = cmplx(wk%sre(i), wk%sim(i), dp) + wk%dg(i)
+          wk%w(i) = wk%w(i) + wk%dg(i)
         end do
         !$omp end parallel do
       else
-        wk%w = cmplx(wk%sre, wk%sim, dp) + wk%dg
+        wk%w = wk%w + wk%dg
       end if
       a(k) = sum(wk%u * wk%w)
       m = k
@@ -209,11 +198,9 @@ contains
           cpr(k, :, t) = cpr(k, :, t) + tw(:, ks, t) * amp
         end do
       end do
-      wk%re = real(wk%u); wk%im = aimag(wk%u)
-      call op%apply(wk%re, wk%sre)
-      call op%apply(wk%im, wk%sim)
+      call augcls_apply_c(op, wk%u, wk%w)
       call augcls_rand_c(op, ep, wk%u, wk%dg)
-      wk%w = cmplx(wk%sre, wk%sim, dp) + wk%dg
+      wk%w = wk%w + wk%dg
       a(k) = sum(wk%u * wk%w)
       m = k
       if (k == nlev) exit

@@ -28,6 +28,7 @@
 !> to.  The kernels gather the amplitudes of the columns once and multiply with dgemm.  The node set is the one of the random
 !> medium; a coupling to a node outside it is left out (symmetric).
 module asr_augcls
+  use, intrinsic :: iso_c_binding, only: c_loc, c_f_pointer
   use asr_kinds, only: dp
   use asr_operator, only: linop
   use asr_augspace, only: graph_t, store_t, store_init, find_or_add, find_state
@@ -40,7 +41,7 @@ module asr_augcls
   public :: augn_basis, class_alloy_t, augcls_op, build_augcls_operator, augcls_set_start, augcls_set_params, augcls_freeze_site, &
             augcls_set_blocks, &
             augcls_rand, augcls_rand_c, augcls_set_class_conc, augcls_hp_c, augcls_project_c, augcls_leak_c, augcls_amp_c, augcls_free, &
-            augcls_freeze_any, augcls_set_chi
+            augcls_freeze_any, augcls_set_chi, augcls_apply_c, hop_grouped
 
   type :: class_alloy_t
     integer :: nl = 9, nsp = 0, ncls = 0
@@ -60,6 +61,16 @@ module asr_augcls
     real(dp), allocatable :: val(:)
   end type corr_blocks_t
 
+  !> Bonds sorted by their 9 x 9 block.  The nodes are cut into chunks c (node(c) .. node(c+1)-1).  Chunk c has the groups
+  !> grp(c) .. grp(c+1)-1; every bond of group q has the block (type gt, slot gk, operation gg; gk = 0: the on-site block) and goes
+  !> from node lr to node li, lnk(q) .. lnk(q+1)-1.  A group holds at most hop_mlink bonds.
+  type :: hop_groups_t
+    integer :: nch = 0, ng = 0
+    integer, allocatable :: node(:), grp(:), gt(:), gk(:), gg(:), lnk(:), li(:), lr(:)
+  end type hop_groups_t
+  integer, parameter :: hop_mlink = 64, hop_mnode = 2048
+  logical :: hop_grouped = .false.                                !! hopping pass of the complex kernels: grouped bonds with dgemm
+
   type, extends(linop) :: augcls_op
     integer :: nn = 0, nl = 9, nslot = 0, nop = 1, nsmax = 1, ncls = 0, nsp = 0, start_l = 1, ntype = 1
     integer, allocatable :: nsc(:), spc(:, :)
@@ -74,7 +85,7 @@ module asr_augcls
     integer, pointer, contiguous :: hopr(:, :) => null(), hopg(:, :) => null(), lst(:) => null(), site(:) => null(), &
                                     ncl(:) => null(), level(:) => null()
     integer, allocatable :: frozen(:)
-    real(dp), pointer, contiguous :: norb(:) => null(), sq(:) => null()
+    real(dp), pointer, contiguous :: norb(:) => null(), sq(:) => null(), isq(:) => null()   !! orbit size, its square root, 1 / sq
     integer, allocatable :: pi(:, :)
     real(dp), allocatable :: sg(:, :), chi(:)
     real(dp), allocatable :: csg(:, :)                            !! csg(l, g) = chi(g) sg(l, g); set chi with augcls_set_chi only
@@ -82,6 +93,7 @@ module asr_augcls
     real(dp), pointer :: wk(:, :) => null()
     logical :: corr = .false.                                     !! correlated medium: the couplings cb replace the flip table
     type(corr_blocks_t), pointer :: cb => null()
+    type(hop_groups_t), pointer :: hg => null()                   !! bonds grouped by block
     real(dp) :: corr_lmin = 1.0_dp, corr_lmax = 1.0_dp            !! extreme eigenvalues of the metric of the configuration functions
   contains
     procedure :: apply => augcls_apply
@@ -318,28 +330,265 @@ contains
     !$omp end parallel do
   end subroutine augcls_apply
 
-  !> y = h x = (c + D S D) x for complex x in normalised coordinates, one application of S per real part (route ed3; augcls_apply
-  !> always runs apply_h twice, also for o = 0).  The term e of apply is not included.
+  ! Complex kernels of the chains.  They work in normalised coordinates throughout and treat the real and the imaginary part in
+  ! one pass over the tables.  The arithmetic is that of the real kernels above up to rounding, with three exact simplifications:
+  ! a species parameter that is the same for every species is a diagonal product, because the local basis is orthonormal; D is
+  ! then part of the hopping pass; zero parameters are skipped.
+
+  !> y = H x for complex x in normalised coordinates,  H = E_nu + h - h o h  (augcls_apply on both parts)
+  subroutine augcls_apply_c(self, x, y)
+    class(augcls_op), intent(in) :: self
+    complex(dp), intent(in), contiguous :: x(:)
+    complex(dp), intent(out), contiguous :: y(:)
+    complex(dp), pointer, contiguous :: w(:, :)
+    call work_c(self, w)
+    call h_c(self, x, y, w(:, 1), w(:, 2))
+    if (any(self%o /= 0.0_dp)) then
+      call rand_rc(self, self%o, y, w(:, 3))
+      call h_c(self, w(:, 3), w(:, 4), w(:, 1), w(:, 2))
+      call add_c(-1.0_dp, w(:, 4), y)
+    end if
+    if (any(self%e /= 0.0_dp)) then
+      call rand_rc(self, self%e, x, w(:, 1))
+      call add_c(1.0_dp, w(:, 1), y)
+    end if
+  end subroutine augcls_apply_c
+
+  !> y = h x = (c + D S D) x for complex x in normalised coordinates (route ed3).  The term e of apply is not included.
   subroutine augcls_hp_c(self, x, y)
     class(augcls_op), intent(in) :: self
-    complex(dp), intent(in) :: x(:)
-    complex(dp), intent(out) :: y(:)
-    integer :: i
-    if (.not. associated(self%wk)) error stop 'augcls_hp_c: work space not allocated'
-    !$omp parallel do
-    do i = 1, self%nn
-      self%wk(9 * (i - 1) + 1:9 * i, 7) = real(x(9 * (i - 1) + 1:9 * i), dp) / self%sq(i)
-      self%wk(9 * (i - 1) + 1:9 * i, 8) = aimag(x(9 * (i - 1) + 1:9 * i)) / self%sq(i)
-    end do
-    !$omp end parallel do
-    call apply_h(self, self%wk(:, 7), self%wk(:, 1), self%wk(:, 4), self%wk(:, 5), self%wk(:, 6))
-    call apply_h(self, self%wk(:, 8), self%wk(:, 2), self%wk(:, 4), self%wk(:, 5), self%wk(:, 6))
-    !$omp parallel do
-    do i = 1, self%nn
-      y(9 * (i - 1) + 1:9 * i) = self%sq(i) * cmplx(self%wk(9 * (i - 1) + 1:9 * i, 1), self%wk(9 * (i - 1) + 1:9 * i, 2), dp)
-    end do
-    !$omp end parallel do
+    complex(dp), intent(in), contiguous :: x(:)
+    complex(dp), intent(out), contiguous :: y(:)
+    complex(dp), pointer, contiguous :: w(:, :)
+    call work_c(self, w)
+    call h_c(self, x, y, w(:, 1), w(:, 2))
   end subroutine augcls_hp_c
+
+  !> the eight real work vectors as four complex ones
+  subroutine work_c(self, w)
+    class(augcls_op), intent(in) :: self
+    complex(dp), pointer, contiguous, intent(out) :: w(:, :)
+    if (.not. associated(self%wk)) error stop 'asr_augcls: work space not allocated'
+    call c_f_pointer(c_loc(self%wk(1, 1)), w, [self%dim(), 4])
+  end subroutine work_c
+
+  !> y = y + f x
+  subroutine add_c(f, x, y)
+    real(dp), intent(in) :: f
+    complex(dp), intent(in), contiguous :: x(:)
+    complex(dp), intent(inout), contiguous :: y(:)
+    integer :: i
+    if (chain_vec_par) then
+      !$omp parallel do
+      do i = 1, size(y); y(i) = y(i) + f * x(i); end do
+      !$omp end parallel do
+    else
+      y = y + f * x
+    end if
+  end subroutine add_c
+
+  pure logical function uniform(par)
+    real(dp), intent(in) :: par(:, :)
+    uniform = all(par == spread(par(:, 1), 2, size(par, 2)))
+  end function uniform
+
+  !> hx = c x + D S D x; t1, t2 are temporaries
+  subroutine h_c(self, x, hx, t1, t2)
+    class(augcls_op), intent(in) :: self
+    complex(dp), intent(in), contiguous :: x(:)
+    complex(dp), intent(out), contiguous :: hx(:), t1(:), t2(:)
+    real(dp) :: one(9)
+    if (uniform(self%d)) then
+      call hop_c(self, self%d(:, 1), x, t2)
+      call rand_rc(self, self%c, x, hx)
+      call add_c(1.0_dp, t2, hx)
+    else
+      one = 1.0_dp
+      call rand_rc(self, self%d, x, t1)
+      call hop_c(self, one, t1, t2)
+      call rand_rc(self, self%d, t2, t1)
+      call rand_rc(self, self%c, x, hx)
+      call add_c(1.0_dp, t1, hx)
+    end if
+  end subroutine h_c
+
+  !> y = dd S dd x, dd(l) the same on every site
+  subroutine hop_c(self, dd, x, y)
+    class(augcls_op), intent(in) :: self
+    real(dp), intent(in) :: dd(9)
+    complex(dp), intent(in), contiguous :: x(:)
+    complex(dp), intent(out), contiguous :: y(:)
+    real(dp) :: ar(9), ai(9), tr(9), ti(9), f(9)
+    integer :: i, k, r, g, t
+    if (hop_grouped) then; call hop_group_c(self, dd, x, y); return; end if
+    !$omp parallel do private(k, r, g, t, ar, ai, tr, ti, f)
+    do i = 1, self%nn
+      t = self%stype(self%site(i))
+      ar = 0.0_dp; ai = 0.0_dp
+      f = dd * self%isq(i)
+      tr = f * real(x(9 * i - 8:9 * i), dp); ti = f * aimag(x(9 * i - 8:9 * i))
+      call add9(self%block0(:, :, t), tr, ti, ar, ai)
+      do k = 1, self%nslot
+        r = self%hopr(k, i)
+        if (r == 0) cycle
+        g = self%hopg(k, i)
+        f = dd * (self%chi(g) * self%isq(r))
+        tr = f * real(x(9 * r - 8:9 * r), dp); ti = f * aimag(x(9 * r - 8:9 * r))
+        call add9(self%btab(:, :, k, g, t), tr, ti, ar, ai)
+      end do
+      f = dd * self%sq(i)
+      y(9 * i - 8:9 * i) = cmplx(f * ar, f * ai, dp)
+    end do
+    !$omp end parallel do
+  end subroutine hop_c
+
+  !> hop_c with the bonds sorted by block: the amplitudes of one group are gathered and multiplied with one dgemm
+  subroutine hop_group_c(self, dd, x, y)
+    class(augcls_op), intent(in) :: self
+    real(dp), intent(in) :: dd(9)
+    complex(dp), intent(in), contiguous :: x(:)
+    complex(dp), intent(out), contiguous :: y(:)
+    real(dp) :: p(9, 2, hop_mlink), q(9, 2, hop_mlink), f(9)
+    integer :: c, i, j, m, r, n, l0
+    associate (hg => self%hg)
+      !$omp parallel do private(i, j, m, r, n, l0, p, q, f) schedule(dynamic)
+      do c = 1, hg%nch
+        y(9 * hg%node(c) - 8:9 * hg%node(c + 1) - 9) = (0.0_dp, 0.0_dp)
+        do j = hg%grp(c), hg%grp(c + 1) - 1
+          l0 = hg%lnk(j) - 1; n = hg%lnk(j + 1) - hg%lnk(j)
+          do m = 1, n
+            r = hg%lr(l0 + m); f = dd * self%isq(r)
+            p(:, 1, m) = f * real(x(9 * r - 8:9 * r), dp); p(:, 2, m) = f * aimag(x(9 * r - 8:9 * r))
+          end do
+          if (hg%gk(j) == 0) then
+            call dgemm('N', 'N', 9, 2 * n, 9, 1.0_dp, self%block0(1, 1, hg%gt(j)), 9, p, 9, 0.0_dp, q, 9)
+          else
+            call dgemm('N', 'N', 9, 2 * n, 9, self%chi(hg%gg(j)), self%btab(1, 1, hg%gk(j), hg%gg(j), hg%gt(j)), 9, p, 9, 0.0_dp, q, 9)
+          end if
+          do m = 1, n
+            i = hg%li(l0 + m)
+            y(9 * i - 8:9 * i) = y(9 * i - 8:9 * i) + cmplx(q(:, 1, m), q(:, 2, m), dp)
+          end do
+        end do
+        do i = hg%node(c), hg%node(c + 1) - 1
+          y(9 * i - 8:9 * i) = (dd * self%sq(i)) * y(9 * i - 8:9 * i)
+        end do
+      end do
+      !$omp end parallel do
+    end associate
+  end subroutine hop_group_c
+
+  !> the groups of hop_groups_t from the bond tables hopr, hopg
+  subroutine hop_tables(op)
+    type(augcls_op), intent(inout) :: op
+    integer, allocatable :: cnt(:, :, :), pos(:, :, :)
+    integer :: c, i, k, g, t, r, pass, ng, nl, n, i1, i2
+    character(len=8) :: ev
+    call get_environment_variable('ASR_HOP', ev)                        ! temporary, for the timing of the two forms
+    if (ev == 'grouped') hop_grouped = .true.
+    allocate (op%hg)
+    associate (hg => op%hg)
+      hg%nch = (op%nn + hop_mnode - 1) / hop_mnode
+      allocate (hg%node(hg%nch + 1), hg%grp(hg%nch + 1))
+      hg%node = [(min((c - 1) * hop_mnode, op%nn) + 1, c=1, hg%nch + 1)]
+      allocate (cnt(0:op%nslot, op%nop, op%ntype), pos(0:op%nslot, op%nop, op%ntype))
+      nl = op%nn + count(op%hopr /= 0)
+      allocate (hg%li(nl), hg%lr(nl))
+      do pass = 1, 2                                                    ! 1: number of groups; 2: the tables
+        ng = 0; nl = 0
+        do c = 1, hg%nch
+          i1 = hg%node(c); i2 = hg%node(c + 1) - 1
+          hg%grp(c) = ng + 1; cnt = 0
+          do i = i1, i2
+            t = op%stype(op%site(i)); cnt(0, 1, t) = cnt(0, 1, t) + 1
+            do k = 1, op%nslot
+              if (op%hopr(k, i) /= 0) cnt(k, op%hopg(k, i), t) = cnt(k, op%hopg(k, i), t) + 1
+            end do
+          end do
+          do t = 1, op%ntype; do g = 1, op%nop; do k = 0, op%nslot
+            pos(k, g, t) = nl; n = cnt(k, g, t)
+            do while (n > 0)
+              ng = ng + 1
+              if (pass == 2) then; hg%gt(ng) = t; hg%gk(ng) = k; hg%gg(ng) = g; hg%lnk(ng) = nl + 1; end if
+              nl = nl + min(n, hop_mlink); n = n - hop_mlink
+            end do
+          end do; end do; end do
+          if (pass == 1) cycle
+          do i = i1, i2
+            t = op%stype(op%site(i))
+            do k = 0, op%nslot
+              if (k == 0) then; r = i; g = 1; else; r = op%hopr(k, i); g = op%hopg(k, i); end if
+              if (r == 0) cycle
+              pos(k, g, t) = pos(k, g, t) + 1
+              hg%li(pos(k, g, t)) = i; hg%lr(pos(k, g, t)) = r
+            end do
+          end do
+        end do
+        hg%grp(hg%nch + 1) = ng + 1
+        if (pass == 1) allocate (hg%gt(ng), hg%gk(ng), hg%gg(ng), hg%lnk(ng + 1))
+      end do
+      hg%lnk(ng + 1) = nl + 1; hg%ng = ng
+    end associate
+  end subroutine hop_tables
+
+  !> ar = ar + b tr, ai = ai + b ti
+  pure subroutine add9(b, tr, ti, ar, ai)
+    real(dp), intent(in) :: b(9, 9), tr(9), ti(9)
+    real(dp), intent(inout) :: ar(9), ai(9)
+    integer :: l
+    !$omp simd
+    do l = 1, 9
+      ar(l) = ar(l) + b(l, 1) * tr(1) + b(l, 2) * tr(2) + b(l, 3) * tr(3) + b(l, 4) * tr(4) + b(l, 5) * tr(5) &
+              + b(l, 6) * tr(6) + b(l, 7) * tr(7) + b(l, 8) * tr(8) + b(l, 9) * tr(9)
+      ai(l) = ai(l) + b(l, 1) * ti(1) + b(l, 2) * ti(2) + b(l, 3) * ti(3) + b(l, 4) * ti(4) + b(l, 5) * ti(5) &
+              + b(l, 6) * ti(6) + b(l, 7) * ti(7) + b(l, 8) * ti(8) + b(l, 9) * ti(9)
+    end do
+  end subroutine add9
+
+  !> w = X x for complex x and real parameters par(l, species), normalised coordinates
+  subroutine rand_rc(self, par, x, w)
+    class(augcls_op), intent(in) :: self
+    real(dp), intent(in) :: par(:, :)
+    complex(dp), intent(in), contiguous :: x(:)
+    complex(dp), intent(out), contiguous :: w(:)
+    real(dp) :: wt(9, self%nsmax, self%nsmax, self%ncls), zero(9, self%nsmax, self%nsmax, self%ncls)
+    complex(dp) :: tf(9), acc(9)
+    integer :: i, k, kap, l0, r
+    if (uniform(par)) then
+      !$omp parallel do
+      do i = 1, self%nn; w(9 * i - 8:9 * i) = par(1:9, 1) * x(9 * i - 8:9 * i); end do
+      !$omp end parallel do
+      return
+    end if
+    call local_weights(self, par, wt)
+    !$omp parallel do private(k, kap, l0, r, tf, acc)
+    do i = 1, self%nn
+      if (self%frozen(i) > 0) then
+        w(9 * i - 8:9 * i) = par(1:9, self%frozen(i)) * x(9 * i - 8:9 * i)
+        cycle
+      end if
+      kap = self%ncl(i); l0 = self%lst(i) + 1
+      if (self%corr) then                                  ! xi_0 here, the couplings below
+        w(9 * i - 8:9 * i) = wt(:, 1, 1, kap) * x(9 * i - 8:9 * i)
+        cycle
+      end if
+      acc = wt(:, l0, l0, kap) * x(9 * i - 8:9 * i)
+      do k = 1, self%nsc(kap)
+        r = self%flipr(k, i)
+        if (k == l0 .or. r == 0) cycle
+        call at_link_c(self, x, r, self%flipg(k, i), tf)
+        acc = acc + (self%sq(i) * self%isq(r) * wt(:, l0, k, kap)) * tf
+      end do
+      w(9 * i - 8:9 * i) = acc
+    end do
+    !$omp end parallel do
+    if (self%corr) then
+      zero = 0.0_dp
+      !$omp parallel do schedule(dynamic, 8)
+      do i = 1, self%cb%ng; call corr_group_c(self, i, wt, zero, x, w); end do
+      !$omp end parallel do
+    end if
+  end subroutine rand_rc
 
   !> Projection of x (normalised coordinates, in place) onto the symmetric subspace V of the reduced operator.  A representative
   !> node r with stabiliser S_r = {g: g r = r} must satisfy psi(r) = chi(g) D(g)^T psi(r) for every g in S_r, so
@@ -669,10 +918,12 @@ contains
     if (associated(op%level)) deallocate (op%level)
     if (associated(op%norb)) deallocate (op%norb)
     if (associated(op%sq)) deallocate (op%sq)
+    if (associated(op%isq)) deallocate (op%isq)
     if (associated(op%stab_ptr)) deallocate (op%stab_ptr)
     if (associated(op%stab)) deallocate (op%stab)
     if (associated(op%wk)) deallocate (op%wk)
     if (associated(op%cb)) deallocate (op%cb)
+    if (associated(op%hg)) deallocate (op%hg)
     op%nn = 0
   end subroutine augcls_free
 
@@ -809,7 +1060,7 @@ contains
     end do
     ns = maxval(g%nbr_ptr(2:g%n + 1) - g%nbr_ptr(1:g%n)); op%nslot = ns
     allocate (op%flipr(nsm, st%n), op%flipg(nsm, st%n), op%hopr(ns, st%n), op%hopg(ns, st%n), op%lst(st%n), op%site(st%n), &
-              op%ncl(st%n), op%frozen(st%n), op%level(st%n), op%norb(st%n), op%sq(st%n))
+              op%ncl(st%n), op%frozen(st%n), op%level(st%n), op%norb(st%n), op%sq(st%n), op%isq(st%n))
     op%flipr = 0; op%flipg = 1; op%hopr = 0; op%hopg = 1; op%frozen = 0
     ! species parameters: copied only if present (callers may set them later with augcls_set_params).  Assigning an unallocated
     ! array is undefined behaviour; ifx leaves the target unallocated, gfortran 14 crashes (test_augcls_blk, ring_case).
@@ -879,7 +1130,7 @@ contains
         call sort_small(c2)
         if (all(c2 == c0)) then; op%stab(j) = gg; j = j + 1; end if
       end do
-      op%level(i) = st%level(i); op%norb(i) = real(st%orb(i), dp); op%sq(i) = sqrt(op%norb(i)); op%site(i) = r
+      op%level(i) = st%level(i); op%norb(i) = real(st%orb(i), dp); op%sq(i) = sqrt(op%norb(i)); op%isq(i) = 1.0_dp / op%sq(i); op%site(i) = r
       op%ncl(i) = cls(r)
       op%lst(i) = get_state(c0, r, nsm)
       do k = 0, mdl%nsc(cls(r)) - 1
@@ -914,6 +1165,7 @@ contains
       end do
     end if
     if (present(cmed)) call corr_tables()
+    call hop_tables(op)
     allocate (op%wk(9 * st%n, 8))
     call augcls_set_start(op, 1, dmat)
   contains

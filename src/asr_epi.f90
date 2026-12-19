@@ -74,7 +74,7 @@
 !> (Delta N)^2 / (2 D_T) per site.  Binary, one sublattice, U(B, B) = U: Delta mu = (z/2) x (1 - x) alpha dU/dmu / D_T.
 module asr_epi
   use asr_kinds, only: dp
-  use asr_augcls, only: class_alloy_t, augcls_op, augcls_hp_c, augcls_rand_c, augcls_project_c
+  use asr_augcls, only: class_alloy_t, augcls_op, augcls_apply_c, augcls_hp_c, augcls_rand_c, augcls_project_c
   use asr_augblk, only: blk_work_t, blk_hamx, blk_project
   use asr_edc, only: edn_t
   use asr_lmto_ham, only: potpar_t, to_alpha, o_alpha
@@ -108,7 +108,6 @@ module asr_epi
   end type epi_path_t
 
   type :: epi_work_t
-    real(dp), allocatable :: re(:), im(:), sre(:), sim(:)
     complex(dp), allocatable :: u(:), up(:), w(:), dg(:), tv(:)
     complex(dp), allocatable :: s0(:), vv(:)               !! |u> and |v> = h'|u> of the current start vector
     real(dp) :: nv = 0.0_dp                                !! |v|
@@ -615,7 +614,7 @@ contains
   subroutine epi_work_init(wk, n)
     type(epi_work_t), intent(out) :: wk
     integer, intent(in) :: n
-    allocate (wk%re(n), wk%im(n), wk%sre(n), wk%sim(n), wk%u(n), wk%up(n), wk%w(n), wk%dg(n), wk%tv(n), wk%s0(n), wk%vv(n))
+    allocate (wk%u(n), wk%up(n), wk%w(n), wk%dg(n), wk%tv(n), wk%s0(n), wk%vv(n))
   end subroutine epi_work_init
 
   !> Start vectors of one symmetry-adapted combination v9 on the start node (node 1): |u> and |v> = h'|u>.  op carries
@@ -652,11 +651,9 @@ contains
     wk%up = (0.0_dp, 0.0_dp); m = 0; closed = .false.
     do k = 1, nlev
       c(k) = sum(wk%tv * wk%u)
-      wk%re = real(wk%u, dp); wk%im = aimag(wk%u)
-      call op%apply(wk%re, wk%sre)
-      call op%apply(wk%im, wk%sim)
+      call augcls_apply_c(op, wk%u, wk%w)
       call augcls_rand_c(op, ep, wk%u, wk%dg)
-      wk%w = cmplx(wk%sre, wk%sim, dp) + wk%dg
+      wk%w = wk%w + wk%dg
       a(k) = sum(wk%u * wk%w)
       m = k
       if (k == nlev) exit

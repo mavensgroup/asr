@@ -72,6 +72,7 @@ program test_corrmed
 
   call part_zero()
   call part_exact()
+  call complex_kernels(op, 'correlated medium'); call complex_kernels(opr, 'correlated medium, group reduced, odd')
   call part_kernels()                                             ! with the odd characters set by part_exact
   call augcls_set_chi(opr, [1.0_dp, 1.0_dp])
   call part_kernels()
@@ -152,7 +153,43 @@ contains
     call check_close(maxval(abs(hu - hz)), 0.0_dp, 1.0e-13_dp, 'zero correlations: the operator of the random medium')
     call check_close(max(abs(op%corr_lmin - 1.0_dp), abs(op%corr_lmax - 1.0_dp)), 0.0_dp, 1.0e-13_dp, 'zero correlations: unit metric')
     call augcls_free(op)
+    call complex_kernels(opz, 'random medium')
+    call build_augcls_operator(g, mdl, cls, perm, d, 1, 8, op, maxrank=1, flippable=fl)
+    call augcls_set_chi(op, [1.0_dp, -1.0_dp])
+    call complex_kernels(op, 'random medium, group reduced, odd')
+    call augcls_free(op)
   end subroutine part_zero
+
+  !> the complex kernels of the chains against the real ones, with both forms of the hopping pass: the species parameters of the
+  !> test; D the same for every species and e = 0 (route edc); also o = 0 (route ed3)
+  subroutine complex_kernels(o, what)
+    type(augcls_op), intent(inout) :: o
+    character(len=*), intent(in) :: what
+    type(class_alloy_t) :: mk
+    real(dp), allocatable :: r(:, :), s1(:), s2(:)
+    complex(dp), allocatable :: x(:), y(:)
+    real(dp) :: e(2)
+    integer :: n, k, ih
+    logical :: grp0
+    n = o%dim(); allocate (r(n, 2), s1(n), s2(n), x(n), y(n))
+    call random_number(r); r = r - 0.5_dp; x = cmplx(r(:, 1), r(:, 2), dp)
+    mk = mdl; e = 0.0_dp; grp0 = hop_grouped
+    do k = 1, 3
+      if (k >= 2) then; mk%d = spread(mdl%d(:, 1), 2, 3); mk%e = 0.0_dp; end if
+      if (k == 3) mk%o = 0.0_dp
+      call augcls_set_params(o, mk)
+      call o%apply(r(:, 1), s1); call o%apply(r(:, 2), s2)
+      do ih = 1, 2
+        hop_grouped = ih == 2
+        call augcls_apply_c(o, x, y); e(ih) = max(e(ih), maxval(abs(y - cmplx(s1, s2, dp))))
+        if (k == 3) then; call augcls_hp_c(o, x, y); e(ih) = max(e(ih), maxval(abs(y - cmplx(s1, s2, dp)))); end if
+      end do
+    end do
+    hop_grouped = grp0
+    call augcls_set_params(o, mdl)
+    call check_close(e(1), 0.0_dp, 1.0e-12_dp, what//': complex kernels, node by node == real kernel')
+    call check_close(e(2), 0.0_dp, 1.0e-12_dp, what//': complex kernels, grouped bonds == real kernel')
+  end subroutine complex_kernels
 
   ! ---------------------------------------------------------------- reference by enumeration
   !> dense H = E_nu + h - h o h on (orbital, site, function) with the functions orthonormal under the joint probability pr
@@ -286,7 +323,7 @@ contains
     type(blk_work_t) :: bw
     complex(dp), allocatable :: x(:, :), y(:, :), w(:), w2(:)
     real(dp), allocatable :: a(:, :), r1(:), r2(:)
-    real(dp) :: pa(9, 3), pb(9, 3), e1, e2
+    real(dp) :: pa(9, 3), pb(9, 3), e1, e2, e3
     complex(dp) :: zs(nb)
     integer :: n, j
     n = opr%dim()
@@ -296,14 +333,17 @@ contains
     zs = [(0.1_dp, 0.2_dp), (-0.3_dp, 0.4_dp), (0.5_dp, 0.01_dp)]
     call blk_work_init(bw, nb, n)
     call blk_hamx(opr, bw, pa, pb, zs, x, y)
-    e1 = 0.0_dp; e2 = 0.0_dp
+    e1 = 0.0_dp; e2 = 0.0_dp; e3 = 0.0_dp
     do j = 1, nb
       call opr%apply(real(x(j, :), dp), r1); call opr%apply(aimag(x(j, :)), r2)
+      call augcls_apply_c(opr, x(j, :), w2)
+      e3 = max(e3, maxval(abs(w2 - cmplx(r1, r2, dp))))
       call augcls_rand_c(opr, zs(j) * pa + pb, x(j, :), w)
       w = w + cmplx(r1, r2, dp)
       e1 = max(e1, maxval(abs(w - y(j, :))))
     end do
     call check_close(e1, 0.0_dp, 1.0e-12_dp, 'block kernel == scalar kernels (H and the energy-dependent diagonal)')
+    call check_close(e3, 0.0_dp, 1.0e-12_dp, 'complex kernel of H == the real kernel on both parts')
     call blk_rand_lin(opr, bw, pa, pb, zs, x, y)
     do j = 1, nb
       call augcls_rand_c(opr, zs(j) * pa + pb, x(j, :), w)
