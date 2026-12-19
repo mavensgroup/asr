@@ -136,6 +136,7 @@ generalised ASA problem of the SCF.
 | `symmetric` | `false` | `true`: on one sublattice only \(U(c,s)\) with \(s\ge c\) is computed, and \(U(s,c)=U(c,s)\) is copied |
 | `mu_derivative` | `false` | `true`: also \(\partial U_\mathrm{band}/\partial\mu\), the input of the Fermi-level shift of a state with short-range order. Needs `fermi_kt > 0` |
 | `medium` | `random` | `correlated`: the sites around the pair have short-range order, given by `[[epi.sro]]`. Needs `rank = 1` |
+| `energy_block` | that of `[asr]` | Contour energies per block of the pair chains. `8` is a good choice, also when the SCF runs with `0` |
 | `medium_tol` | `1e-6` | Correlated medium: on-site couplings below this value are dropped. The cost grows with the number of couplings per node, which the log lists |
 | `file` | `epi.toml` | Pair tables (TOML) |
 
@@ -194,10 +195,12 @@ shell. Use MPI for alloys with four or more species. Three settings reduce the c
   computes one half. For four species the chains drop by a quarter, for five species
   by 30 %. The error measure \(U(p,q)-U(q,p)\) is then not available. Check one shell
   without the option first.
-* **`energy_block` in `[asr]`.** The pair chains run in blocks of contour energies, as
-  in the SCF. The block size is capped so that one thread needs less than 400 MB. The
-  table changes at rounding level only. The gain for the pair chains is not yet
-  measured. The SCF gains 1.35× with `energy_block = 8`.
+* **`energy_block`.** The pair chains run in blocks of contour energies, as in the SCF.
+  `[epi]` can set its own block size: the pair chains run at full length, so a block has
+  no idle members, while in the SCF the energies of a block stop at different lengths.
+  The block size is capped so that one thread needs less than 400 MB. The table changes
+  at rounding level only. The SCF gains 1.35× with `energy_block = 8` for a large
+  augmented space and can lose up to 20 % for a small one.
 
 `epi.toml` holds one `[[pair]]` table per pair type, energies in Ry. Any Monte Carlo
 code of the pair model \(E=\sum_{i<j}U(s_i,s_j)\) can read it.

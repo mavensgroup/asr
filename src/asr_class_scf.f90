@@ -143,6 +143,7 @@ module asr_class_scf
     real(dp), allocatable :: epi_cond(:, :, :, :, :)   !! its conditional probabilities (k, k', kappa, kappa', shell), as sro_cond
     logical, allocatable :: epi_given(:, :, :)         !! (kappa, kappa', shell): input entry
     real(dp) :: epi_corr_tol = 1.0e-6_dp               !! on-site couplings of the correlated medium below this are dropped
+    integer :: epi_eblock = -1                         !! contour energies per block of the pair chains; -1: as eblock
     logical :: epi_dmu = .false.                       !! also dU_band/dmu on the thermal window (Fermi-level shift of SRO, asr_epi)
     type(spectral_input_t) :: spectral                 !! Bloch spectral function after the SCF (asr_spectral; route edc)
   end type class_scf_input_t
@@ -1842,9 +1843,11 @@ contains
       complex(dp), allocatable :: zd(:), wd(:), td(:, :, :, :, :, :)
       real(dp) :: vec(9, 9), tailmax, ebot, dls, dl0, acc, dtol
       integer :: lo(9), kp, k2, ip, nq, n1, n2, nlam, ntab, c, s, il, gg, ia, j, jsite, nfr, nbe, nd, npl
+      integer :: epb                                       ! energies per block ([epi] energy_block, else that of [asr])
       character(len=:), allocatable :: emsg
       integer, parameter :: nba = 16, nbv = 4
       nlam = inp%epi_nlam
+      epb = inp%epi_eblock; if (epb < 0) epb = inp%eblock
       dtol = ed_depth_tol; ed_depth_tol = 0.0_dp      ! full depth: U is a small difference of large numbers (route ed3 adapts)
       allocate (par(ncomp, nsp), xl(nlam), wl(nlam), db(ncomp), tab(0), zb(nba + nbv), wb(nba + nbv))
       do gg = 1, nsp
@@ -1871,7 +1874,7 @@ contains
       end if
       res%epi_wbelow = 0.0_dp; ntab = 0
       if (vb) print '(a,i0,a,i0,a,a,a,i0)', '  effective pair interactions: ', inp%epi_shells, ' shells, ', nlam, ' path points', &
-        trim(merge(', pair-exchange symmetry used', '                             ', inp%epi_sym)), ', energy_block ', inp%eblock
+        trim(merge(', pair-exchange symmetry used', '                             ', inp%epi_sym)), ', energy_block ', epb
       if (inp%epi_corr) then
         call epi_corr_shells(csh)
         res%epi_corr_lmin = huge(1.0_dp); res%epi_corr_lmax = 0.0_dp
@@ -1925,10 +1928,10 @@ contains
             ': the partner site is outside the node set (increase [asr] levels); this pair table is zero'
           allocate (tz(nq, 9, nsp, n2, nlam, n1), tb(nba + nbv, 9, nsp, 1, nlam, n1), td(max(nd, 1), 9, nsp, n2, nlam, n1))
           tz = (0.0_dp, 0.0_dp); tb = (0.0_dp, 0.0_dp); td = (0.0_dp, 0.0_dp); tailmax = 0.0_dp
-          ! energies per chain block ([asr] energy_block, as in chain_greens): the same on every thread, one thread's block
+          ! energies per chain block ([epi] energy_block, else that of [asr]): the same on every thread, one thread's block
           ! work space (10 vectors per member) below 400 MB
           nbe = 0
-          if (inp%eblock > 0) nbe = blk_nbmax(inp%eblock, pop%dim(), 10, 400.0_dp)
+          if (epb > 0) nbe = blk_nbmax(epb, pop%dim(), 10, 400.0_dp)
           chain_vec_par = .false.                             ! one thread per chain (asr_chain::chain_vec_par)
           !$omp parallel
           call epi_worker(pop, mp, par, kp, k2, jsite, vec, chi, lo, zq(1:nq), xl, n2, .false., min(nbe, nq), tz, tailmax)

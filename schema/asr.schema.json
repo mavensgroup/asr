@@ -805,6 +805,11 @@
             "correlated"
           ]
         },
+        "energy_block": {
+          "type": "integer",
+          "description": "Contour energies per block of the pair chains; default: energy_block of [asr]",
+          "minimum": 0
+        },
         "medium_tol": {
           "type": "number",
           "description": "Correlated medium: on-site couplings below this value are dropped",

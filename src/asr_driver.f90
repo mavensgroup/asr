@@ -570,13 +570,15 @@ contains
     if (kspace .and. table%has_key('epi')) then; msg = '[epi] is read with method = "asr" only'; return; end if
     call section(table, 'epi', child)
     call check_keys(child, ['shells       ', 'lambda_points', 'file         ', 'symmetric    ', 'mu_derivative', 'medium       ', &
-                            'sro          ', 'medium_tol   '], '[epi]', msg)
+                            'sro          ', 'medium_tol   ', 'energy_block '], '[epi]', msg)
     if (len(msg) > 0) return
     call get_value(child, 'symmetric', inp%ci%epi_sym, .false.)
     call get_value(child, 'mu_derivative', inp%ci%epi_dmu, .false.)
     call get_value(child, 'shells', inp%ci%epi_shells, 0)
     call get_value(child, 'lambda_points', inp%ci%epi_nlam, 4)
     call get_value(child, 'file', inp%epi_file, 'epi.toml')
+    call get_value(child, 'energy_block', inp%ci%epi_eblock, inp%ci%eblock)
+    if (inp%ci%epi_eblock < 0) then; msg = '[epi] energy_block must be >= 0'; return; end if
     if (inp%ci%epi_shells < 0 .or. inp%ci%epi_shells > 20) then; msg = '[epi] shells must be 0 (off) .. 20'; return; end if
     if (inp%ci%epi_nlam < 1 .or. inp%ci%epi_nlam > 32) then; msg = '[epi] lambda_points must be 1 .. 32'; return; end if
     if (inp%ci%epi_dmu .and. inp%ci%fermi_kt <= 0.0_dp) then
@@ -1907,7 +1909,7 @@ contains
       rep%epi%on = .true.
       rep%epi%file = ''
       if (size(res%epi) > 0) rep%epi%file = inp%epi_file
-      rep%epi%nlam = inp%ci%epi_nlam; rep%epi%eblock = inp%ci%eblock; rep%epi%sym = inp%ci%epi_sym
+      rep%epi%nlam = inp%ci%epi_nlam; rep%epi%eblock = merge(inp%ci%epi_eblock, inp%ci%eblock, inp%ci%epi_eblock >= 0); rep%epi%sym = inp%ci%epi_sym
       rep%epi%wbelow = res%epi_wbelow; rep%epi%below_ok = res%epi_wbelow < wbelow_tol
       rep%epi%corr = inp%ci%epi_corr; rep%epi%corr_lmin = res%epi_corr_lmin; rep%epi%corr_lmax = res%epi_corr_lmax
       rep%epi%dmu = inp%ci%epi_dmu; rep%epi%dos_t = res%dos_thermal

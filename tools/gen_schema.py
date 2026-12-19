@@ -122,6 +122,7 @@ epi = {
     "mu_derivative": k(B, "Also dU_band/dmu, for the Fermi-level shift of a state with short-range order; needs fermi_kt > 0", False),
     "medium": k(S, "Sites around the pair: random, or correlated (short-range order of [[epi.sro]], else of [[sro]]); "
                    "correlated needs rank = 1", "random", enum=["random", "correlated"]),
+    "energy_block": k(I, "Contour energies per block of the pair chains; default: energy_block of [asr]", minimum=0),
     "medium_tol": k(N, "Correlated medium: on-site couplings below this value are dropped", 1e-6, minimum=0, maximum=0.1),
     "file": k(S, "Pair tables (TOML)", "epi.toml"),
 }
