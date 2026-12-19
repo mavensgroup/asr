@@ -1,0 +1,7 @@
+# Editor support: completion, hover help and validation for asr inputs (Taplo / Even Better TOML).
+# For a file elsewhere, put this as its first line:  #:schema /path/to/asr_new/schema/asr.schema.json
+include = ["example/**/*.toml", "data/**/*.toml", "test/data/**/*.toml"]
+
+[[rule]]
+include = ["example/**/*.toml", "data/**/*.toml", "test/data/**/*.toml"]
+schema.path = "schema/asr.schema.json"
