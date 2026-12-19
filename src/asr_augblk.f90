@@ -12,6 +12,7 @@
 !> Every energy-dependent species coefficient of both routes is linear in z, X(z) = z A + B, so it is applied as
 !> z_j (A x)_j + (B x)_j with real A and B in one pass (blk_rand_lin).
 module asr_augblk
+  use, intrinsic :: iso_c_binding, only: c_loc, c_f_pointer
   use asr_kinds, only: dp
   use asr_augcls, only: augcls_op
   use asr_lapack, only: dgemm
@@ -215,42 +216,51 @@ contains
   end subroutine rand_lin_amp
 
   !> t2 = S t1 (amplitude coordinates): on-site block and one 9 x 9 bond block per neighbour slot, both of the site type of the
-  !> node.  The accumulator is (orbital, member), so the innermost loop runs over the 9 orbitals of one member, as in asr_augcls;
-  !> the sums over (slot, l2) keep the order of asr_augcls.
+  !> node.  S is real, so the real and the imaginary parts of the members are 2 nb real columns (r1, r2).  The innermost loop runs
+  !> over them and sums the nine terms of one orbital; the order of the terms is that of asr_augcls.
   subroutine smul(op, t1, t2)
     type(augcls_op), intent(in) :: op
-    complex(dp), intent(in), contiguous :: t1(:, :)
-    complex(dp), intent(out), contiguous :: t2(:, :)
-    complex(dp) :: acc(9, size(t1, 1)), s
-    real(dp) :: fc(9)
-    integer :: i, k, l, l2, g, r, j0, jr, j, nb, t
-    nb = size(t1, 1)
-    !$omp parallel do private(k, l, l2, g, r, j0, jr, j, s, fc, acc, t)
+    complex(dp), intent(in), contiguous, target :: t1(:, :)
+    complex(dp), intent(out), contiguous, target :: t2(:, :)
+    real(dp), pointer, contiguous :: r1(:, :), r2(:, :)
+    real(dp) :: acc(2 * size(t1, 1), 9)
+    integer :: i, k, l, g, r, j0, nr, t
+    nr = 2 * size(t1, 1)
+    call c_f_pointer(c_loc(t1), r1, [nr, size(t1, 2)])
+    call c_f_pointer(c_loc(t2), r2, [nr, size(t2, 2)])
+    !$omp parallel do private(k, l, g, r, j0, acc, t)
     do i = 1, op%nn
       j0 = 9 * (i - 1)
       t = op%stype(op%site(i))
-      acc = (0.0_dp, 0.0_dp)
-      do j = 1, nb
-        do l2 = 1, 9
-          s = t1(j, j0 + l2)
-          acc(:, j) = acc(:, j) + op%block0(:, l2, t) * s
-        end do
-      end do
+      acc = 0.0_dp
+      call add_block(nr, 1.0_dp, op%block0(:, :, t), r1(:, j0 + 1:j0 + 9), acc)
       do k = 1, op%nslot
         r = op%hopr(k, i)
         if (r == 0) cycle
-        g = op%hopg(k, i); jr = 9 * (r - 1)
-        do l2 = 1, 9
-          fc = op%chi(g) * op%btab(:, l2, k, g, t)
-          do j = 1, nb
-            acc(:, j) = acc(:, j) + fc * t1(j, jr + l2)
-          end do
-        end do
+        g = op%hopg(k, i)
+        call add_block(nr, real(op%chi(g), dp), op%btab(:, :, k, g, t), r1(:, 9 * (r - 1) + 1:9 * r), acc)
       end do
-      do l = 1, 9; t2(:, j0 + l) = acc(l, :); end do
+      do l = 1, 9; r2(:, j0 + l) = acc(:, l); end do
     end do
     !$omp end parallel do
   end subroutine smul
+
+  !> acc(:, l) = acc(:, l) + sum_l2 chi b(l, l2) x(:, l2), chi = +-1
+  pure subroutine add_block(nr, chi, b, x, acc)
+    integer, intent(in) :: nr
+    real(dp), intent(in) :: chi, b(9, 9), x(nr, 9)
+    real(dp), intent(inout) :: acc(nr, 9)
+    real(dp) :: c(9)
+    integer :: j, l
+    do l = 1, 9
+      c = chi * b(l, :)
+      !$omp simd
+      do j = 1, nr
+        acc(j, l) = acc(j, l) + c(1) * x(j, 1) + c(2) * x(j, 2) + c(3) * x(j, 3) + c(4) * x(j, 4) + c(5) * x(j, 5) &
+                    + c(6) * x(j, 6) + c(7) * x(j, 7) + c(8) * x(j, 8) + c(9) * x(j, 9)
+      end do
+    end do
+  end subroutine add_block
 
   !> hx = c x + D S D x (amplitude coordinates); t1, t2 are temporaries
   subroutine hmul(op, x, hx, t1, t2)
