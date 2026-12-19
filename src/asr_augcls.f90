@@ -71,7 +71,7 @@ module asr_augcls
     !> correlated medium: X_R psi(i) = xi_0 psi(i) + sum_e xi_{cbas(e)} cval(e) psi(link cnode(e), cgop(e)), e = cptr(i) .. cptr(i+1)-1
     logical :: corr = .false.
     integer, pointer, contiguous :: cptr(:) => null(), cnode(:) => null(), cgop(:) => null(), cbas(:) => null()
-    real(dp), pointer, contiguous :: cval(:) => null()
+    real(dp), pointer, contiguous :: cval(:) => null(), cvn(:) => null()   !! cvn = cval sq(i) / sq(cnode): normalised coordinates
     real(dp) :: corr_lmin = 1.0_dp, corr_lmax = 1.0_dp            !! extreme eigenvalues of the metric of the configuration functions
   contains
     procedure :: apply => augcls_apply
@@ -393,10 +393,10 @@ contains
     class(augcls_op), intent(in) :: self
     real(dp), intent(in) :: par(:, :), x(:)
     real(dp), intent(out) :: w(:)
-    real(dp) :: wt(9, self%nsmax, self%nsmax, self%ncls), tf(9), acc(9)
-    integer :: i, k, kap, l0
+    real(dp) :: wt(9, self%nsmax, self%nsmax, self%ncls), tf(9), acc(9), ab(9, self%nsmax)
+    integer :: i, k, kap, l0, l, b, g, jr
     call local_weights(self, par, wt)
-    !$omp parallel do private(k, kap, l0, tf, acc)
+    !$omp parallel do private(k, kap, l0, tf, acc, ab, l, b, g, jr)
     do i = 1, self%nn
       if (self%frozen(i) > 0) then
         w(9 * (i - 1) + 1:9 * i) = par(1:9, self%frozen(i)) * x(9 * (i - 1) + 1:9 * i)
@@ -404,11 +404,13 @@ contains
       end if
       kap = self%ncl(i); l0 = self%lst(i) + 1
       if (self%corr) then
-        acc = wt(:, 1, 1, kap) * x(9 * (i - 1) + 1:9 * i)
+        ab(:, 2:self%nsc(kap)) = 0.0_dp                    ! sum of the couplings per basis function, then one product each
         do k = self%cptr(i), self%cptr(i + 1) - 1
-          call at_link(self, x, self%cnode(k), self%cgop(k), tf)
-          acc = acc + self%cval(k) * wt(:, 1, self%cbas(k), kap) * tf
+          g = self%cgop(k); jr = 9 * (self%cnode(k) - 1); b = self%cbas(k)
+          do l = 1, 9; ab(l, b) = ab(l, b) + self%cval(k) * self%csg(l, g) * x(jr + self%pi(l, g)); end do
         end do
+        acc = wt(:, 1, 1, kap) * x(9 * (i - 1) + 1:9 * i)
+        do b = 2, self%nsc(kap); acc = acc + wt(:, 1, b, kap) * ab(:, b); end do
         w(9 * (i - 1) + 1:9 * i) = acc
         cycle
       end if
@@ -442,11 +444,11 @@ contains
     complex(dp), intent(in) :: par(:, :), x(:)
     complex(dp), intent(out) :: w(:)
     real(dp) :: wr(9, self%nsmax, self%nsmax, self%ncls), wi(9, self%nsmax, self%nsmax, self%ncls)
-    complex(dp) :: tf(9), acc(9), xi(9)
-    integer :: i, k, kap, l0
+    complex(dp) :: tf(9), acc(9), xi(9), ab(9, self%nsmax)
+    integer :: i, k, kap, l0, l, b, g, jr
     call local_weights(self, real(par), wr)
     call local_weights(self, aimag(par), wi)
-    !$omp parallel do private(k, kap, l0, tf, acc, xi)
+    !$omp parallel do private(k, kap, l0, tf, acc, xi, ab, l, b, g, jr)
     do i = 1, self%nn
       xi = x(9 * (i - 1) + 1:9 * i) / self%sq(i)
       if (self%frozen(i) > 0) then
@@ -455,12 +457,14 @@ contains
       end if
       kap = self%ncl(i); l0 = self%lst(i) + 1
       if (self%corr) then
-        acc = cmplx(wr(:, 1, 1, kap), wi(:, 1, 1, kap), dp) * xi
+        ab(:, 2:self%nsc(kap)) = (0.0_dp, 0.0_dp)          ! as in apply_rand; cvn includes the orbit normalisation
         do k = self%cptr(i), self%cptr(i + 1) - 1
-          call at_link_c(self, x, self%cnode(k), self%cgop(k), tf)
-          acc = acc + (self%cval(k) / self%sq(self%cnode(k))) * cmplx(wr(:, 1, self%cbas(k), kap), wi(:, 1, self%cbas(k), kap), dp) * tf
+          g = self%cgop(k); jr = 9 * (self%cnode(k) - 1); b = self%cbas(k)
+          do l = 1, 9; ab(l, b) = ab(l, b) + (self%cvn(k) * self%csg(l, g)) * x(jr + self%pi(l, g)); end do
         end do
-        w(9 * (i - 1) + 1:9 * i) = self%sq(i) * acc
+        acc = cmplx(wr(:, 1, 1, kap), wi(:, 1, 1, kap), dp) * x(9 * (i - 1) + 1:9 * i)
+        do b = 2, self%nsc(kap); acc = acc + cmplx(wr(:, 1, b, kap), wi(:, 1, b, kap), dp) * ab(:, b); end do
+        w(9 * (i - 1) + 1:9 * i) = acc
         cycle
       end if
       acc = cmplx(wr(:, l0, l0, kap), wi(:, l0, l0, kap), dp) * xi
@@ -611,7 +615,7 @@ contains
     if (associated(op%stab_ptr)) deallocate (op%stab_ptr)
     if (associated(op%stab)) deallocate (op%stab)
     if (associated(op%wk)) deallocate (op%wk)
-    if (associated(op%cptr)) deallocate (op%cptr, op%cnode, op%cgop, op%cbas, op%cval)
+    if (associated(op%cptr)) deallocate (op%cptr, op%cnode, op%cgop, op%cbas, op%cval, op%cvn)
     op%nn = 0
   end subroutine augcls_free
 
@@ -931,11 +935,12 @@ contains
         op%cptr(i + 1) = op%cptr(i) + ne
       end do
       ne = op%cptr(st%n + 1) - 1
-      allocate (op%cnode(ne), op%cgop(ne), op%cbas(ne), op%cval(ne))
+      allocate (op%cnode(ne), op%cgop(ne), op%cbas(ne), op%cval(ne), op%cvn(ne))
       do i = 1, st%n
         if (.not. allocated(rows(i)%nd)) cycle
         op%cnode(op%cptr(i):op%cptr(i + 1) - 1) = rows(i)%nd; op%cgop(op%cptr(i):op%cptr(i + 1) - 1) = rows(i)%gp
         op%cbas(op%cptr(i):op%cptr(i + 1) - 1) = rows(i)%bs; op%cval(op%cptr(i):op%cptr(i + 1) - 1) = rows(i)%v
+        op%cvn(op%cptr(i):op%cptr(i + 1) - 1) = rows(i)%v * op%sq(i) / op%sq(rows(i)%nd)
       end do
       op%corr = .true.
     end subroutine corr_tables

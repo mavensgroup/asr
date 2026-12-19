@@ -135,6 +135,7 @@ generalised ASA problem of the SCF.
 | `symmetric` | `false` | `true`: on one sublattice only \(U(c,s)\) with \(s\ge c\) is computed, and \(U(s,c)=U(c,s)\) is copied |
 | `mu_derivative` | `false` | `true`: also \(\partial U_\mathrm{band}/\partial\mu\), the input of the Fermi-level shift of a state with short-range order. Needs `fermi_kt > 0` |
 | `medium` | `random` | `correlated`: the sites around the pair have short-range order, given by `[[epi.sro]]`. Needs `rank = 1` |
+| `medium_tol` | `1e-6` | Correlated medium: on-site couplings below this value are dropped. The cost grows with the number of couplings per node, which the log lists |
 | `file` | `epi.toml` | Pair tables (TOML) |
 
 The run computes the pair table \(U(c,s)\) for every pair type after the SCF.

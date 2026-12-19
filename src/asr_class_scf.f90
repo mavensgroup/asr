@@ -140,6 +140,7 @@ module asr_class_scf
     logical :: epi_corr = .false.                      !! medium of the pairs with short-range order (asr_corrmed) instead of random
     real(dp), allocatable :: epi_cond(:, :, :, :, :)   !! its conditional probabilities (k, k', kappa, kappa', shell), as sro_cond
     logical, allocatable :: epi_given(:, :, :)         !! (kappa, kappa', shell): input entry
+    real(dp) :: epi_corr_tol = 1.0e-6_dp               !! on-site couplings of the correlated medium below this are dropped
     logical :: epi_dmu = .false.                       !! also dU_band/dmu on the thermal window (Fermi-level shift of SRO, asr_epi)
     type(spectral_input_t) :: spectral                 !! Bloch spectral function after the SCF (asr_spectral; route edc)
   end type class_scf_input_t
@@ -1772,6 +1773,7 @@ contains
           do j = 1, size(pidx); call orbital_matrix(sgr(kp)%rot(:, :, pidx(j)), pd(:, :, j)); end do
           if (inp%epi_corr) then
             call corr_medium_build(sgr(kp)%cg%disp, clp, csh, cmed)
+            cmed%tol = inp%epi_corr_tol
             call build_augcls_operator(sgr(kp)%cg%g, mp, clp, sgr(kp)%perm(:, pidx), pd, 1, ngen, pop, inp%maxrank, flip, &
                                        stype=sgr(kp)%stype, cmed=cmed)
             res%epi_corr_lmin = min(res%epi_corr_lmin, pop%corr_lmin); res%epi_corr_lmax = max(res%epi_corr_lmax, pop%corr_lmax)

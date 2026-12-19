@@ -563,7 +563,7 @@ contains
     if (kspace .and. table%has_key('epi')) then; msg = '[epi] is read with method = "asr" only'; return; end if
     call section(table, 'epi', child)
     call check_keys(child, ['shells       ', 'lambda_points', 'file         ', 'symmetric    ', 'mu_derivative', 'medium       ', &
-                            'sro          '], '[epi]', msg)
+                            'sro          ', 'medium_tol   '], '[epi]', msg)
     if (len(msg) > 0) return
     call get_value(child, 'symmetric', inp%ci%epi_sym, .false.)
     call get_value(child, 'mu_derivative', inp%ci%epi_dmu, .false.)
@@ -773,6 +773,8 @@ contains
     call get_value(child, 'medium', str, 'random')
     if (str /= 'random' .and. str /= 'correlated') then; msg = '[epi] medium must be "random" or "correlated"'; return; end if
     inp%ci%epi_corr = str == 'correlated'
+    call get_value(child, 'medium_tol', inp%ci%epi_corr_tol, inp%ci%epi_corr_tol)
+    if (inp%ci%epi_corr_tol < 0.0_dp .or. inp%ci%epi_corr_tol > 0.1_dp) then; msg = '[epi] medium_tol must be 0 .. 0.1'; return; end if
     if (.not. inp%ci%epi_corr) then
       if (child%has_key('sro')) msg = '[[epi.sro]] needs [epi] medium = "correlated"'
       return

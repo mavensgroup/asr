@@ -84,6 +84,21 @@ contains
     !$omp end parallel do
   end subroutine to_amp
 
+  !> Correlated medium: ab(:, l, b) = sum of the couplings of node i in the basis function b (amplitude coordinates).  The sum
+  !> does not depend on the species parameters.
+  pure subroutine corr_sum(op, i, x, ab)
+    type(augcls_op), intent(in) :: op
+    integer, intent(in) :: i
+    complex(dp), intent(in), contiguous :: x(:, :)
+    complex(dp), intent(out), contiguous :: ab(:, :, :)
+    integer :: k, l, g, jr, b
+    ab = (0.0_dp, 0.0_dp)
+    do k = op%cptr(i), op%cptr(i + 1) - 1
+      g = op%cgop(k); jr = 9 * (op%cnode(k) - 1); b = op%cbas(k)
+      do l = 1, 9; ab(:, l, b) = ab(:, l, b) + (op%cval(k) * op%csg(l, g)) * x(:, jr + op%pi(l, g)); end do
+    end do
+  end subroutine corr_sum
+
   !> w = X x, real species parameter par(l, species), amplitude coordinates
   subroutine rand_r(op, par, x, w)
     type(augcls_op), intent(in) :: op
@@ -91,6 +106,7 @@ contains
     complex(dp), intent(in), contiguous :: x(:, :)
     complex(dp), intent(out), contiguous :: w(:, :)
     real(dp) :: wt(9, op%nsmax, op%nsmax, op%ncls), f
+    complex(dp) :: ab(size(x, 1), 9, op%nsmax)
     integer :: i, k, kap, l0, l, r, g, j0, jr
     if (uniform(par)) then
       !$omp parallel do private(j0, l)
@@ -102,7 +118,7 @@ contains
       return
     end if
     call weights(op, par, wt)
-    !$omp parallel do private(k, kap, l0, l, r, g, j0, jr, f)
+    !$omp parallel do private(k, kap, l0, l, r, g, j0, jr, f, ab)
     do i = 1, op%nn
       j0 = 9 * (i - 1)
       if (op%frozen(i) > 0) then
@@ -111,13 +127,10 @@ contains
       end if
       kap = op%ncl(i); l0 = op%lst(i) + 1
       if (op%corr) then                                    ! correlated medium (asr_augcls)
+        call corr_sum(op, i, x, ab)
         do l = 1, 9; w(:, j0 + l) = wt(l, 1, 1, kap) * x(:, j0 + l); end do
-        do k = op%cptr(i), op%cptr(i + 1) - 1
-          g = op%cgop(k); jr = 9 * (op%cnode(k) - 1)
-          do l = 1, 9
-            f = op%cval(k) * wt(l, 1, op%cbas(k), kap) * op%chi(g) * op%sg(l, g)
-            w(:, j0 + l) = w(:, j0 + l) + f * x(:, jr + op%pi(l, g))
-          end do
+        do k = 2, op%nsc(kap)
+          do l = 1, 9; w(:, j0 + l) = w(:, j0 + l) + wt(l, 1, k, kap) * ab(:, l, k); end do
         end do
         cycle
       end if
@@ -142,6 +155,7 @@ contains
     complex(dp), intent(in), contiguous :: x(:, :)
     complex(dp), intent(out), contiguous :: w(:, :)
     real(dp) :: wa(9, op%nsmax, op%nsmax, op%ncls), wb(9, op%nsmax, op%nsmax, op%ncls), fa, fb
+    complex(dp) :: ab(size(x, 1), 9, op%nsmax)
     integer :: i, k, kap, l0, l, r, g, j0, jr, s
     if (uniform(pa) .and. uniform(pb)) then
       !$omp parallel do private(j0, l)
@@ -153,7 +167,7 @@ contains
       return
     end if
     call weights(op, pa, wa); call weights(op, pb, wb)
-    !$omp parallel do private(k, kap, l0, l, r, g, j0, jr, fa, fb, s)
+    !$omp parallel do private(k, kap, l0, l, r, g, j0, jr, fa, fb, s, ab)
     do i = 1, op%nn
       j0 = 9 * (i - 1)
       if (op%frozen(i) > 0) then
@@ -163,14 +177,10 @@ contains
       end if
       kap = op%ncl(i); l0 = op%lst(i) + 1
       if (op%corr) then                                    ! correlated medium (asr_augcls)
+        call corr_sum(op, i, x, ab)
         do l = 1, 9; w(:, j0 + l) = (zs * wa(l, 1, 1, kap) + wb(l, 1, 1, kap)) * x(:, j0 + l); end do
-        do k = op%cptr(i), op%cptr(i + 1) - 1
-          g = op%cgop(k); jr = 9 * (op%cnode(k) - 1)
-          do l = 1, 9
-            fa = op%cval(k) * wa(l, 1, op%cbas(k), kap) * op%chi(g) * op%sg(l, g)
-            fb = op%cval(k) * wb(l, 1, op%cbas(k), kap) * op%chi(g) * op%sg(l, g)
-            w(:, j0 + l) = w(:, j0 + l) + (zs * fa + fb) * x(:, jr + op%pi(l, g))
-          end do
+        do k = 2, op%nsc(kap)
+          do l = 1, 9; w(:, j0 + l) = w(:, j0 + l) + (zs * wa(l, 1, k, kap) + wb(l, 1, k, kap)) * ab(:, l, k); end do
         end do
         cycle
       end if

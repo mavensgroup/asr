@@ -120,6 +120,11 @@ program test_run_input
   call put(bccfe)
   call read_run_input(f, inp, msg)
   call check(.not. inp%ci%epi_corr, '[epi] default: random medium')
+  call put(alloy//'[epi]'//nl//'medium = "correlated"'//nl//'medium_tol = 1.0e-4'//nl//'[[epi.sro]]'//nl//'pairs = [["Fe", "Co", -0.2]]'//nl)
+  call read_run_input(f, inp, msg)
+  call check(len(msg) == 0 .and. inp%ci%epi_corr_tol == 1.0e-4_dp, '[epi] medium_tol read')
+  call put(bccfe)
+  call read_run_input(f, inp, msg)
   call check(inp%ci%epi_shells == 0 .and. inp%ci%epi_nlam == 4 .and. inp%epi_file == 'epi.toml' .and. .not. inp%ci%epi_sym &
              .and. .not. inp%ci%epi_dmu, '[epi] defaults: off, 4 path points, both halves of the table, no dU/dmu')
   call put(bccfe//'[epi]'//nl//'shels = 2'//nl)
