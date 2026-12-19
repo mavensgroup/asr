@@ -166,7 +166,7 @@ On the first run, `fpm` automatically clones `toml-f` (`v0.5.2`) into `build/dep
 
 ```text
 FPM_FC      = ifx
-ASR_FFLAGS  = -O2 -g -traceback -qopenmp -qmkl=parallel -free -standard-semantics
+ASR_FFLAGS  = -O2 -xHost -g -traceback -qopenmp -qmkl=parallel -free -standard-semantics
               -warn all -fp-model=precise -heap-arrays 1024
 ASR_LDFLAGS = -qopenmp -qmkl=parallel
 ```
@@ -174,6 +174,7 @@ ASR_LDFLAGS = -qopenmp -qmkl=parallel
 | Flag | Why it is used |
 |---|---|
 | `-O2 -g -traceback` | Full optimization while preserving symbolic line-number tracebacks on runtime errors |
+| `-xHost` | Uses the vector instructions of the build machine. The binary may not start on an older processor: build on the machine that runs it, or set `ASR_ARCH` before `source env.sh` (`ASR_ARCH=-xCORE-AVX2`, or `ASR_ARCH=` for any x86-64) |
 | `-qopenmp` | Enables OpenMP multi-threading across complex contour points and k-points |
 | `-qmkl=parallel` | Links threaded Intel oneMKL for BLAS/LAPACK (`zheev`, `dgesv`, `dsterf`) |
 | `-free -standard-semantics` | Free-form Fortran with strict F2018 standard semantics (including value-initialized module variables and reallocation on assignment) |
