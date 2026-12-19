@@ -13,8 +13,9 @@ module asr_runstats
   use asr_kinds, only: dp, i8
   implicit none
   private
-  public :: run_timer_t, timer_start, timer_stop, wall_seconds, cpu_seconds
-  public :: tb_setup, tb_params, tb_chains, tb_below, tb_dos, tb_bands, tb_density, tb_mix, tb_io, tb_spectral, tb_epi, tb_atom, tb_thermal, n_tb, tb_name
+  public :: run_timer_t, timer_start, timer_stop, wall_seconds, cpu_seconds, memory_gb
+  public :: tb_setup, tb_params, tb_chains, tb_below, tb_dos, tb_bands, tb_density, tb_mix, tb_io, tb_spectral, tb_epi, tb_atom, tb_thermal, &
+            tb_sumrule, n_tb, tb_name
   public :: et_band, et_core, et_dc, et_hartree, et_xc, et_mad, et_sim, et_hubbard, n_et, et_name
 
   !> timer buckets
@@ -31,12 +32,13 @@ module asr_runstats
                         tb_epi = 11, &    !! effective pair interactions after the SCF (asr_epi)
                         tb_atom = 12, &   !! free-atom start potentials (once; outside tb_setup)
                         tb_thermal = 13, & !! recursion chains of the thermal DOS at E_F (Sommerfeld T = 0 energy; once)
-                        n_tb = 13
+                        tb_sumrule = 14, & !! recursion chains of the sum-rule check at 6 Ry (sum_rule_check; once)
+                        n_tb = 14
   character(len=*), parameter :: tb_name(n_tb) = [character(len=36) :: &
     'setup (graph, operators, screening)', 'potential parameters', 'recursion chains: SCF contour', &
     'recursion chains: bottom check', 'DOS on the real axis', 'k-space bands and BZ integration', &
     'density, core, Hartree, xc, energy', 'mixing and E_nu windows', 'restart file', 'Bloch spectral function A(k,E)', &
-    'effective pair interactions', 'free-atom start', 'recursion chains: thermal DOS']
+    'effective pair interactions', 'free-atom start', 'recursion chains: thermal DOS', 'recursion chains: sum-rule check']
 
   !> total-energy terms (Ry).  Kohn-Sham form: output density in the input potential.  Their sum is etot (to rounding).
   !> v~_in = v_in + 2Z/r: the nuclear terms -2Z int n / r of the kinetic energy and of the sphere electrostatics cancel, so
@@ -94,5 +96,28 @@ contains
     tm%ncall(ib) = tm%ncall(ib) + 1
     if (present(work)) tm%work(ib) = tm%work(ib) + work
   end subroutine timer_stop
+
+  !> Memory of this process in GB (1e9 bytes) from /proc/self/status (Linux): rss = resident now (VmRSS), peak = highest
+  !> resident so far (VmHWM).  Both are -1 where the file or the fields do not exist (other systems).
+  subroutine memory_gb(rss, peak)
+    real(dp), intent(out) :: rss, peak
+    character(len=256) :: line
+    integer :: u, ios
+    integer(i8) :: kb
+    rss = -1.0_dp; peak = -1.0_dp
+    open (newunit=u, file='/proc/self/status', status='old', action='read', iostat=ios)
+    if (ios /= 0) return
+    do
+      read (u, '(a)', iostat=ios) line
+      if (ios /= 0) exit
+      if (line(1:6) == 'VmRSS:' .or. line(1:6) == 'VmHWM:') then
+        read (line(7:), *, iostat=ios) kb
+        if (ios /= 0) cycle
+        if (line(1:6) == 'VmRSS:') rss = real(kb, dp) * 1024.0_dp / 1.0e9_dp
+        if (line(1:6) == 'VmHWM:') peak = real(kb, dp) * 1024.0_dp / 1.0e9_dp
+      end if
+    end do
+    close (u)
+  end subroutine memory_gb
 
 end module asr_runstats

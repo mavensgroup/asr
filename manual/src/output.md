@@ -37,14 +37,27 @@ tail -2 asr.out          # the status line
 | `Bloch spectral function` | Only with `[spectral]`: the k path with its corners, the energy mesh, the chain steps and the target sites, the nodes per origin class, a table of the built-in checks (reciprocity defect, change of \(G\) when the chains are cut 4 steps earlier, points with \(A<0\), the energy integral of \(A\) at the first and the last k point) and the decay of the off-site \(\mathrm{Im}\,G\) with distance |
 | `effective pair interactions` | Only with `[epi]`: per pair type (sublattices, shell, vector, distance, sites in the shell, group order, nodes, the \(X_1\) mismatch of the two chains, the kernel \(W(R)\)) the tables \(U(c,s)\) in mRy (band, screened Coulomb, total) and, on one sublattice, the exchange interactions \(V(p,q)\) with the asymmetry of the band \(U\) as the error measure |
 | `health checks` | Each check with its value, its limit and a status: `OK`, `WARN`, `FAIL` or `info` (see below) |
-| `timing` | Wall and CPU time per part of the run, calls, CPU/wall and share; the time outside the parts; chain evaluations per second |
+| `timing` | Wall and CPU time per part of the run, calls, CPU/wall and share; the time outside the parts; chain evaluations per second; the peak resident memory of rank 0 (Linux) |
 | `warnings` | Every `WARN` and `FAIL` of the health checks and every warning of the run; `none` if there are none |
 | `files written` | The files of this run |
 | `end of run` | Finish time, total wall time and one status line |
 
+The run rewrites this file while it goes. At the start it holds the banner, the input and the
+status `RUNNING`. After every SCF iteration it also holds the iteration count, the last dV
+against the tolerance, the time it was written, the wall time and memory so far, the host and
+process id, and the section `SCF history` up to that iteration. At the end the full report
+replaces it. The converged results (charges, moments, energy terms, checks) appear only then.
+
+Each version is written to a temporary file beside the report and renamed over it. A run that
+stops early (killed, out of time, a crash) therefore leaves the last complete version: the run
+is identified and its SCF history is readable. A file with status `RUNNING` whose process is
+gone, or which has not been rewritten for longer than an iteration takes, belongs to a run that
+stopped.
+
 The status line is one of
 
 ```text
+ status             : RUNNING
  status             : NORMAL TERMINATION   SCF CONVERGED
  status             : NORMAL TERMINATION   SCF CONVERGED WITH WARNINGS
  status             : NORMAL TERMINATION   SCF NOT CONVERGED
@@ -168,7 +181,7 @@ the text report. Numbers carry the full double precision; units are in the key n
 | `schema` | `"asr-summary-1"` |
 | `provenance` | version, git revision, dirty flag, compiler, host, MPI ranks, OpenMP threads, input file, input fingerprint |
 | `method` | route, levels, recursion steps, rank, spin, XC |
-| `status` | `converged`, `iterations`, `warnings` (the list of the report) |
+| `status` | `state` (`"finished"`), `converged`, `iterations`, `warnings` (the list of the report) |
 | `fermi_energy_ry`, `total_energy_ry_per_site` | \(E_F\), \(E_{tot}\) |
 | `total_energy_t0_ry_per_site`, `dos_ef_thermal_per_site_per_ry` | \(E_0\) at \(T = 0\) and \(D_T(E_F)\); recursion runs with `fermi_kt` > 0 only |
 | `dos_ef_thermal_spread_per_site_per_ry`, `total_energy_t0_depth_uncertainty_ry_per_site`, `total_energy_t0_reliable` | spread of \(D_T\) over the depths \(m\), \(m-4\), \(m-8\); the resulting uncertainty of \(E_0\); `false` when the spread exceeds 5 % or a \(D_T\) is negative |
@@ -180,6 +193,11 @@ the text report. Numbers carry the full double precision; units are in the key n
 | `spectral` | only with `[spectral]`: file, k points, energies, \(\eta\), `rmax`, window, chain steps, target sites and the built-in checks |
 | `epi` | only with `[epi]`: file, path points, `symmetric`, `energy_block`, the weight below the contour bottom, and per pair type the data of the report with `u_band_ry` and `u_es_ry` (Ry, full precision) |
 | `timing_s` | total wall and CPU time, wall time per part |
+
+While the run goes, the file holds `schema`, `provenance`, `method`, `history` so far and a
+`status` with `state` `"running"`, `written`, `pid`, `wall_s`, `memory_gb`,
+`peak_memory_gb`, `tolerance_ry`, `max_iterations` and `iterations`. It is rewritten
+after every SCF iteration, like the report.
 
 ```python
 import json
@@ -266,11 +284,37 @@ Potential parameters in the gamma representation (Ry):
 
 ## Terminal output of SCF iterations
 
-The recursion prints one line per iteration in the terminal:
+The run first prints the banner of the report (program, git revision, host, threads, input
+fingerprint). After the set-up it prints its wall time and the memory in use:
+
+```text
+  setup done after       12.3 s;  memory 0.41 GB resident, 0.41 GB peak
+```
+
+The recursion prints one block per iteration in the terminal. Its first line is
 
 ```text
 it 30  dV= 4.021E-06  EF=  0.017089  qnet(A,B)=  0.06709 -0.06709  m(A,B)=  0.0000  0.0000
 ```
+
+and its last line gives the wall time of the iteration, the time since the start and the memory:
+
+```text
+      wall time      843.5 s (run so far     2.11 h);  memory 0.43 GB resident, 0.45 GB peak
+```
+
+A pass over the chains that runs longer than 15 minutes reports its progress every 15 minutes:
+
+```text
+  progress, recursion chains: SCF contour (iteration 1, E_F step 2):  37.5 % of the chain work after     2.31 h; about     3.85 h left
+```
+
+The share counts each chain by the size of its augmented space, the cost of one recursion
+step. The chains stop at different depths, so the time left is an estimate. With MPI, rank 0
+reports its own share. The output is flushed after each iteration and each progress line, so
+a log redirected to a file is up to date.
+The environment variable `ASR_PROGRESS_SECONDS` sets another interval, for example
+`ASR_PROGRESS_SECONDS=10` to see the reports on a short test run.
 
 The convergence criterion is the maximum change of \(rV/(1+r)\) between
 iterations (below `tolerance`, in Ry): the weight \(r/(1+r)\) keeps the

@@ -16,13 +16,13 @@ module asr_report
                           et_hartree, et_xc, et_mad, et_sim, et_hubbard, wall_seconds
   use asr_build_info, only: git_rev, git_dirty
   use, intrinsic :: iso_fortran_env, only: compiler_version, compiler_options
-  use, intrinsic :: iso_c_binding, only: c_int
+  use, intrinsic :: iso_c_binding, only: c_int, c_char, c_null_char
   implicit none
   private
 
   public :: rep_run_t, rep_component_t, rep_sublattice_t, rep_sro_t, rep_site_t, rep_spectral_t, rep_label_rows, rep_spectral, &
             rep_epi_t, rep_epi_pair_t, rep_epi
-  public :: rep_write_report, rep_write_json, rep_write_dos_header, rep_wall, fnv1a64_file
+  public :: rep_write_report, rep_write_running, rep_write_json_running, rep_write_json, rep_write_dos_header, rep_wall, fnv1a64_file
   public :: rep_banner, rep_echo_input, rep_input, rep_method, rep_structure, rep_sro, rep_scf_history
   public :: rep_energy, rep_components, rep_fermi, rep_checks, rep_timing, rep_warnings, rep_files, rep_close
   public :: ry_to_ev, bohr_to_ang, gamma_e_const, chi_p_const, get_host, get_pid, collect_warnings, clean_flags, fmt_dt
@@ -37,6 +37,11 @@ module asr_report
       import :: c_int
       integer(c_int) :: res
     end function c_getpid
+    function c_rename(old, new) bind(c, name='rename') result(res)
+      import :: c_int, c_char
+      character(kind=c_char), intent(in) :: old(*), new(*)
+      integer(c_int) :: res
+    end function c_rename
   end interface
 
   type :: rep_component_t
@@ -155,6 +160,10 @@ module asr_report
     character(len=10) :: start_date = '', start_time = ''
     character(len=10) :: finish_date = '', finish_time = ''
     real(dp) :: wall_total = 0.0_dp
+    real(dp) :: mem_peak_gb = -1.0_dp             !! highest resident memory of rank 0 (GB, VmHWM); -1: not available
+    real(dp) :: mem_rss_gb = -1.0_dp              !! resident memory of rank 0 when a RUNNING report was written (GB)
+    integer :: max_iter = 0                       !! SCF iteration limit (RUNNING report)
+    logical :: running = .false.                  !! RUNNING report: the SCF history is not finished
     integer :: mpi_ranks = 1
     real(dp), allocatable :: chain_rank_wall(:)   !! wall time of each rank's own chains (s); recursion only
     integer :: chain_split(2) = [0, 1]           !! teams x threads per team of the last chain pass
@@ -875,7 +884,9 @@ contains
       call wline(u, line)
     end do
     call wline(u, ' ' // repeat('-', 87))
-    if (r%converged) then
+    if (r%running) then
+      call wline(u, ' run in progress: ' // trim(itoa(r%iter)) // ' iterations done (dV < ' // trim(esf(r%tol, 1)) // ' Ry to stop)')
+    else if (r%converged) then
       call wline(u, ' converged after ' // trim(itoa(r%iter)) // ' iterations (dV < ' // trim(esf(r%tol, 1)) // &
                  ' Ry, no E_nu held at its window)')
     else
@@ -1242,6 +1253,10 @@ contains
         call wline(u, trim(bal))
       end if
     end if
+    if (r%mem_peak_gb >= 0.0_dp) then
+      write (bal, '(a,f10.2,a)') ' peak resident memory, rank 0: ', r%mem_peak_gb, ' GB'
+      call wline(u, trim(bal))
+    end if
     call wline(u, ' rank 0 of ' // trim(itoa(r%mpi_ranks)) // '; CPU time is the process time of this rank (all threads)')
   contains
     subroutine trow(name, calls, w, c)
@@ -1354,13 +1369,90 @@ contains
     call wline(u, repeat('=', 90))
   end subroutine rep_close
 
+  !> The report file while the run goes: provenance, the resolved input, status RUNNING and, after each SCF iteration, the SCF
+  !> history so far (r%iter > 0; the caller sets the hist_* arrays, iter, max_iter, tol, wall_total and the memory).  The full
+  !> report replaces it at the end.  The file is written beside the target and renamed over it, so a run killed while writing
+  !> leaves the previous complete version; a run that stops early leaves the last one.
+  subroutine rep_write_running(r, filename)
+    type(rep_run_t), intent(in) :: r
+    character(len=*), intent(in) :: filename
+    integer :: u
+    character(len=10) :: d, t
+    character(len=256) :: line
+    open (newunit=u, file=trim(filename) // '.tmp', status='replace', action='write')
+    call rep_banner(u, r)
+    call rep_input(u, r)
+    call rep_section(u, 'status')
+    call date_and_time(d, t)
+    if (r%iter > 0) then
+      write (line, '(a,i0,a,i0)') ' status             : RUNNING   SCF iteration ', r%iter, ' of at most ', r%max_iter
+      call wline(u, line)
+      call wline(u, ' last dV            : ' // trim(esf(r%hist_dv(r%iter), 2)) // ' Ry (tolerance ' // trim(esf(r%tol, 1)) // ' Ry)')
+    else
+      call wline(u, ' status             : RUNNING   setup and first SCF iteration')
+    end if
+    call wline(u, ' written            : ' // fmt_dt(d, t) // '   (rewritten after every SCF iteration)')
+    write (line, '(a,f12.1,a)') ' wall time so far   : ', r%wall_total, ' s'
+    call wline(u, trim(line))
+    if (r%mem_rss_gb >= 0.0_dp) then
+      write (line, '(a,f10.2,a,f10.2,a)') ' memory, rank 0     : ', r%mem_rss_gb, ' GB resident, ', r%mem_peak_gb, ' GB peak'
+      call wline(u, trim(line))
+    end if
+    write (line, '(a,a,a,i0)') ' process            : host ', trim(r%host), '  pid ', r%pid
+    call wline(u, trim(line))
+    call wline(u, ' a run that is no longer alive (process gone, file not rewritten for longer than an iteration) stopped here;')
+    call wline(u, ' the full report replaces this file at the end of the run; the run log has the details of every iteration')
+    call wline(u, repeat('=', 90))
+    if (r%iter > 0) call rep_scf_history(u, r)
+    close (u)
+    call replace_file(trim(filename) // '.tmp', filename)
+  end subroutine rep_write_running
+
+  !> Machine-readable counterpart of rep_write_running: provenance, method, status "running" and the history so far.
+  subroutine rep_write_json_running(r, filename)
+    type(rep_run_t), intent(in) :: r
+    character(len=*), intent(in) :: filename
+    integer :: u
+    character(len=10) :: d, t
+    call date_and_time(d, t)
+    open (newunit=u, file=trim(filename) // '.tmp', status='replace', action='write')
+    write (u, '(a)') '{'
+    write (u, '(a)') '  "schema": "asr-summary-1",'
+    call json_provenance(u, r)
+    call json_method(u, r)
+    write (u, '(a)') '  "status": {'
+    write (u, '(a)') '    "state": "running",'
+    write (u, '(a,a,a)') '    "written": "', fmt_dt(d, t), '",'
+    write (u, '(a,i0,a)') '    "pid": ', r%pid, ','
+    write (u, '(a,f12.2,a)') '    "wall_s": ', r%wall_total, ','
+    if (r%mem_rss_gb >= 0.0_dp) write (u, '(a,f12.3,a,f12.3,a)') '    "memory_gb": ', r%mem_rss_gb, ', "peak_memory_gb": ', &
+      r%mem_peak_gb, ','
+    write (u, '(a,es24.16,a)') '    "tolerance_ry": ', r%tol, ','
+    write (u, '(a,i0,a)') '    "max_iterations": ', r%max_iter, ','
+    write (u, '(a,i0)') '    "iterations": ', r%iter
+    write (u, '(a)') '  },'
+    call json_history(u, r, .true.)
+    write (u, '(a)') '}'
+    close (u)
+    call replace_file(trim(filename) // '.tmp', filename)
+  end subroutine rep_write_json_running
+
+  !> rename(2) of a file written beside its target: the target is replaced in one step
+  subroutine replace_file(from, to)
+    character(len=*), intent(in) :: from, to
+    integer :: ios, u
+    if (c_rename(trim(from) // c_null_char, trim(to) // c_null_char) == 0) return
+    open (newunit=u, file=from, status='old', iostat=ios)           ! rename failed: drop the temporary file, keep the target
+    if (ios == 0) close (u, status='delete')
+  end subroutine replace_file
+
   !> Write the entire text report to a file.
   subroutine rep_write_report(r, filename)
     type(rep_run_t), intent(in) :: r
     character(len=*), intent(in) :: filename
     integer :: u
 
-    open (newunit=u, file=filename, status='replace', action='write')
+    open (newunit=u, file=trim(filename) // '.tmp', status='replace', action='write')
     call rep_banner(u, r)
     call rep_input(u, r)
     call rep_method(u, r)
@@ -1378,6 +1470,7 @@ contains
     call rep_files(u, r)
     call rep_close(u, r)
     close (u)
+    call replace_file(trim(filename) // '.tmp', filename)
   end subroutine rep_write_report
 
   !> Write machine-readable JSON summary (<out>.json)
@@ -1392,35 +1485,14 @@ contains
                'xc             ', 'madelung       ', 'screened       ', 'hubbard        ']
     nkey = merge(n_et, n_et - 1, r%hubbard)            ! et_hubbard is the last term; written only with +U
 
-    open (newunit=u, file=filename, status='replace', action='write')
+    open (newunit=u, file=trim(filename) // '.tmp', status='replace', action='write')
     write (u, '(a)') '{'
     write (u, '(a)') '  "schema": "asr-summary-1",'
-    write (u, '(a)') '  "provenance": {'
-    write (u, '(a,a,a)') '    "version": "', trim(program_version), '",'
-    write (u, '(a,a,a)') '    "git": "', trim(r%git_rev), '",'
-    if (r%git_dirty) then
-      write (u, '(a)') '    "dirty": true,'
-    else
-      write (u, '(a)') '    "dirty": false,'
-    end if
-    write (u, '(a,a,a)') '    "compiler": "', trim(r%compiler_ver), '",'
-    write (u, '(a,a,a)') '    "host": "', trim(r%host), '",'
-    write (u, '(a,i0,a)') '    "mpi_ranks": ', r%mpi_ranks, ','
-    write (u, '(a,i0,a)') '    "omp_threads": ', r%omp_threads, ','
-    write (u, '(a,a,a)') '    "input": "', trim(r%infile), '",'
-    write (u, '(a,a,a)') '    "input_fnv64": "', trim(r%fingerprint), '"'
-    write (u, '(a)') '  },'
-
-    write (u, '(a)') '  "method": {'
-    write (u, '(a,a,a)') '    "route": "', trim(r%route), '",'
-    write (u, '(a,i0,a)') '    "levels": ', r%nlevels, ','
-    write (u, '(a,i0,a)') '    "nrec": ', r%nrec, ','
-    write (u, '(a,i0,a)') '    "rank": ', r%maxrank, ','
-    write (u, '(a,i0,a)') '    "nspin": ', r%nspin, ','
-    write (u, '(a,a,a)') '    "xc": "', trim(r%xc), '"'
-    write (u, '(a)') '  },'
+    call json_provenance(u, r)
+    call json_method(u, r)
 
     write (u, '(a)') '  "status": {'
+    write (u, '(a)') '    "state": "finished",'
     if (r%converged) then
       write (u, '(a)') '    "converged": true,'
     else
@@ -1493,6 +1565,100 @@ contains
 
     write (u, '(a,es24.16,a)') '  "dos_ef_per_site_per_ry": ', r%dosef_site, ','
 
+    call json_history(u, r, .false.)
+
+    write (u, '(a)') '  "checks": {'
+    write (u, '(a,i0,a)') '    "nnoncausal": ', r%nnoncausal, ','
+    write (u, '(a,es24.16,a)') '    "atom_bond_alat": ', r%atom_nn, ','
+    write (u, '(a,a,a)') '    "range_reaches_atom_bond": ', trim(merge('true ', 'false', r%range_ok)), ','
+    write (u, '(a,i0,a)') '    "nnode": ', r%nnode, ','
+    write (u, '(a,es24.16,a)') '    "wbelow_first_e": ', r%wbelow1, ','
+    write (u, '(a,es24.16,a)') '    "wbelow_final_e": ', r%wbelow, ','
+    write (u, '(a,i0,a)') '    "nclamp_last": ', r%nclamp, ','
+    write (u, '(a,i0,a)') '    "nclamp_run": ', r%nclamp_run, ','
+    write (u, '(a,i0,a)') '    "nfloor_last": ', r%nfloor, ','
+    write (u, '(a,es24.16)') '    "qcell_e": ', r%qcell
+    write (u, '(a)') '  },'
+
+    if (r%spec%on) then
+      write (u, '(a)') '  "spectral": {'
+      write (u, '(a,a,a)') '    "file": "', trim(json_escape(r%spec%file)), '",'
+      write (u, '(a,i0,a,i0,a)') '    "nk": ', r%spec%nk, ', "ne": ', r%spec%ne, ','
+      write (u, '(a,es24.16,a,es24.16,a)') '    "eta_ry": ', r%spec%eta, ', "rmax_alat": ', r%spec%rmax, ','
+      write (u, '(a,a,a)') '    "window": "', trim(r%spec%window), '",'
+      write (u, '(a,i0,a,i0,a)') '    "chain_steps": ', r%spec%nsteps, ', "target_sites": ', r%spec%nt, ','
+      write (u, '(a,es24.16,a)') '    "reciprocity_defect": ', r%spec%rdef, ','
+      write (u, '(a,es24.16,a,es24.16,a)') '    "step_spread_offsite": ', r%spec%spread, ', "step_spread_onsite": ', r%spec%spread0, ','
+      write (u, '(a,i0,a,es24.16)') '    "n_negative_a": ', r%spec%nneg, ', "min_over_max_a": ', r%spec%amin
+      write (u, '(a)') '  },'
+    end if
+    if (r%epi%on) call json_epi(u, r%epi)
+    write (u, '(a)') '  "timing_s": {'
+    write (u, '(a,f12.2,a)') '    "total_wall": ', r%timer%wall_total, ','
+    write (u, '(a,f12.2,a)') '    "total_cpu": ', r%timer%cpu_total, ','
+    if (r%mem_peak_gb >= 0.0_dp) write (u, '(a,f12.3,a)') '    "peak_memory_gb": ', r%mem_peak_gb, ','
+    if (allocated(r%chain_rank_wall)) then
+      write (u, '(a)', advance='no') '    "chain_wall_per_rank": ['
+      do k = 1, size(r%chain_rank_wall)
+        write (u, '(f12.2)', advance='no') r%chain_rank_wall(k)
+        if (k < size(r%chain_rank_wall)) write (u, '(a)', advance='no') ','
+      end do
+      write (u, '(a)') '],'
+      write (u, '(a,i0,a,i0,a)') '    "chain_teams": [', r%chain_split(1), ', ', r%chain_split(2), '],'
+    end if
+    write (u, '(a)') '    "parts": {'
+    do k = 1, n_tb
+      write (u, '(a,a,a,f12.2)', advance='no') '      "', trim(tb_name(k)), '": ', r%timer%wall(k)
+      if (k < n_tb) then; write (u, '(a)') ','; else; write (u, '(a)') ''; end if
+    end do
+    write (u, '(a)') '    }'
+    write (u, '(a)') '  }'
+    write (u, '(a)') '}'
+    close (u)
+    call replace_file(trim(filename) // '.tmp', filename)
+  end subroutine rep_write_json
+
+  !> JSON "provenance" object (followed by a comma)
+  subroutine json_provenance(u, r)
+    integer, intent(in) :: u
+    type(rep_run_t), intent(in) :: r
+    write (u, '(a)') '  "provenance": {'
+    write (u, '(a,a,a)') '    "version": "', trim(program_version), '",'
+    write (u, '(a,a,a)') '    "git": "', trim(r%git_rev), '",'
+    if (r%git_dirty) then
+      write (u, '(a)') '    "dirty": true,'
+    else
+      write (u, '(a)') '    "dirty": false,'
+    end if
+    write (u, '(a,a,a)') '    "compiler": "', trim(r%compiler_ver), '",'
+    write (u, '(a,a,a)') '    "host": "', trim(r%host), '",'
+    write (u, '(a,i0,a)') '    "mpi_ranks": ', r%mpi_ranks, ','
+    write (u, '(a,i0,a)') '    "omp_threads": ', r%omp_threads, ','
+    write (u, '(a,a,a)') '    "input": "', trim(r%infile), '",'
+    write (u, '(a,a,a)') '    "input_fnv64": "', trim(r%fingerprint), '"'
+    write (u, '(a)') '  },'
+  end subroutine json_provenance
+
+  !> JSON "method" object (followed by a comma)
+  subroutine json_method(u, r)
+    integer, intent(in) :: u
+    type(rep_run_t), intent(in) :: r
+    write (u, '(a)') '  "method": {'
+    write (u, '(a,a,a)') '    "route": "', trim(r%route), '",'
+    write (u, '(a,i0,a)') '    "levels": ', r%nlevels, ','
+    write (u, '(a,i0,a)') '    "nrec": ', r%nrec, ','
+    write (u, '(a,i0,a)') '    "rank": ', r%maxrank, ','
+    write (u, '(a,i0,a)') '    "nspin": ', r%nspin, ','
+    write (u, '(a,a,a)') '    "xc": "', trim(r%xc), '"'
+    write (u, '(a)') '  },'
+  end subroutine json_method
+
+  !> JSON "history" object of the SCF iterations 1 .. r%iter; last: no comma after it
+  subroutine json_history(u, r, last)
+    integer, intent(in) :: u
+    type(rep_run_t), intent(in) :: r
+    logical, intent(in) :: last
+    integer :: it
     write (u, '(a)') '  "history": {'
     write (u, '(a)', advance='no') '    "etot_ry": ['
     if (allocated(r%hist_etot)) then
@@ -1538,56 +1704,8 @@ contains
       end do
     end if
     write (u, '(a)') ']'
-    write (u, '(a)') '  },'
-
-    write (u, '(a)') '  "checks": {'
-    write (u, '(a,i0,a)') '    "nnoncausal": ', r%nnoncausal, ','
-    write (u, '(a,es24.16,a)') '    "atom_bond_alat": ', r%atom_nn, ','
-    write (u, '(a,a,a)') '    "range_reaches_atom_bond": ', trim(merge('true ', 'false', r%range_ok)), ','
-    write (u, '(a,i0,a)') '    "nnode": ', r%nnode, ','
-    write (u, '(a,es24.16,a)') '    "wbelow_first_e": ', r%wbelow1, ','
-    write (u, '(a,es24.16,a)') '    "wbelow_final_e": ', r%wbelow, ','
-    write (u, '(a,i0,a)') '    "nclamp_last": ', r%nclamp, ','
-    write (u, '(a,i0,a)') '    "nclamp_run": ', r%nclamp_run, ','
-    write (u, '(a,i0,a)') '    "nfloor_last": ', r%nfloor, ','
-    write (u, '(a,es24.16)') '    "qcell_e": ', r%qcell
-    write (u, '(a)') '  },'
-
-    if (r%spec%on) then
-      write (u, '(a)') '  "spectral": {'
-      write (u, '(a,a,a)') '    "file": "', trim(json_escape(r%spec%file)), '",'
-      write (u, '(a,i0,a,i0,a)') '    "nk": ', r%spec%nk, ', "ne": ', r%spec%ne, ','
-      write (u, '(a,es24.16,a,es24.16,a)') '    "eta_ry": ', r%spec%eta, ', "rmax_alat": ', r%spec%rmax, ','
-      write (u, '(a,a,a)') '    "window": "', trim(r%spec%window), '",'
-      write (u, '(a,i0,a,i0,a)') '    "chain_steps": ', r%spec%nsteps, ', "target_sites": ', r%spec%nt, ','
-      write (u, '(a,es24.16,a)') '    "reciprocity_defect": ', r%spec%rdef, ','
-      write (u, '(a,es24.16,a,es24.16,a)') '    "step_spread_offsite": ', r%spec%spread, ', "step_spread_onsite": ', r%spec%spread0, ','
-      write (u, '(a,i0,a,es24.16)') '    "n_negative_a": ', r%spec%nneg, ', "min_over_max_a": ', r%spec%amin
-      write (u, '(a)') '  },'
-    end if
-    if (r%epi%on) call json_epi(u, r%epi)
-    write (u, '(a)') '  "timing_s": {'
-    write (u, '(a,f12.2,a)') '    "total_wall": ', r%timer%wall_total, ','
-    write (u, '(a,f12.2,a)') '    "total_cpu": ', r%timer%cpu_total, ','
-    if (allocated(r%chain_rank_wall)) then
-      write (u, '(a)', advance='no') '    "chain_wall_per_rank": ['
-      do k = 1, size(r%chain_rank_wall)
-        write (u, '(f12.2)', advance='no') r%chain_rank_wall(k)
-        if (k < size(r%chain_rank_wall)) write (u, '(a)', advance='no') ','
-      end do
-      write (u, '(a)') '],'
-      write (u, '(a,i0,a,i0,a)') '    "chain_teams": [', r%chain_split(1), ', ', r%chain_split(2), '],'
-    end if
-    write (u, '(a)') '    "parts": {'
-    do k = 1, n_tb
-      write (u, '(a,a,a,f12.2)', advance='no') '      "', trim(tb_name(k)), '": ', r%timer%wall(k)
-      if (k < n_tb) then; write (u, '(a)') ','; else; write (u, '(a)') ''; end if
-    end do
-    write (u, '(a)') '    }'
-    write (u, '(a)') '  }'
-    write (u, '(a)') '}'
-    close (u)
-  end subroutine rep_write_json
+    if (last) then; write (u, '(a)') '  }'; else; write (u, '(a)') '  },'; end if
+  end subroutine json_history
 
   !> Write self-describing DOS file header
   subroutine rep_write_dos_header(u, r, npoints, emin, emax)

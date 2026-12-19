@@ -66,6 +66,7 @@
 !> centering "P", Fe (0,0,0) and Co (1/2,1/2,1/2); L2_1 Co2Fe0.4Cr0.6Al on the bcc graph (a_bcc = a/2): period = 2, centering = "F";
 !> Al (0,0,0); Fe/Cr (1/2,1/2,1/2); Co (1/4,1/4,1/4) and (3/4,3/4,3/4).  Unknown sections/keys are errors.
 module asr_driver
+  use, intrinsic :: iso_fortran_env, only: output_unit
   use asr_kinds, only: dp
   use tomlf, only: toml_table, toml_array, toml_error, toml_load, get_value, set_value, len
   use asr_inputdump, only: resolved_input
@@ -128,7 +129,7 @@ contains
     integer, allocatable :: owner(:), towner(:)
     logical, allocatable :: hrad(:)
     character(len=:), allocatable :: lat, xcs, edt, cen, str
-    logical :: kspace, cell, decor, has_coa, has_pos, has_vec, is_cubic_dec, empty
+    logical :: kspace, cell, decor, has_coa, has_pos, has_vec, is_cubic_dec, empty, ordered
     type(structure_t) :: proto_st, proto_full
     logical, allocatable :: popt(:)
 
@@ -522,7 +523,8 @@ contains
                             'contour_points  ', 'cluster_radius  ', 'inversion_radius', 'ed_terminator   ', 'fermi_kt        ', &
                             'fermi_poles     ', 'depth_tol       ', 'ef_scan         ', 'ef_scan_step    ', 'ef_scan_center  ', &
                             'ef_scan_dump    ', 'route           ', 'alpha_scale     ', 'energy_block    ', 'ef_linear_max   ', &
-                            'common_alpha    ', 'depth_check     ', 'ed_metric       ', 'chain_tol       '], &
+                            'common_alpha    ', 'depth_check     ', 'ed_metric       ', 'chain_tol       ', &
+                            'sum_rule_check  '], &
                    '[asr]', msg)
     if (len(msg) > 0) return
     call get_value(child, 'levels', inp%ci%nlevels, 4)
@@ -540,6 +542,11 @@ contains
     call get_value(child, 'fermi_poles', inp%ci%fermi_poles, 0)
     call get_value(child, 'depth_tol', inp%ci%depth_tol, inp%ci%depth_tol)
     call get_value(child, 'depth_check', inp%ci%energy_depth_check, .true.)
+    ! one extra contour pass at the start: cheap on an ordered compound, many hours on a disordered sublattice (large
+    ! augmented space), so it runs by default only when every sublattice holds one species
+    ordered = .true.
+    if (allocated(inp%ci%nsc)) ordered = all(inp%ci%nsc == 1)
+    call get_value(child, 'sum_rule_check', inp%ci%sum_rule_check, ordered)
     call get_value(child, 'ed_metric', xcs, 'central'); inp%ci%ed_metric = xcs
     if (xcs /= 'central' .and. xcs /= 'sublattice' .and. xcs /= 'gamma') then
       msg = "[asr] ed_metric must be 'central', 'sublattice' or 'gamma'"; return
@@ -1230,6 +1237,17 @@ contains
     t0 = rep_wall()
     nsp = size(inp%species)
     call class_species(inp)
+    nthr = 1
+    !$ nthr = omp_get_max_threads()
+    ! provenance first: the run log and a RUNNING report identify the run (build, host, threads, input) before any long step
+    if (par_root()) then
+      call rep_provenance(inp, rep, nthr, start_d, start_t)
+      call rep_banner(output_unit, rep)
+      rep%max_iter = inp%ci%maxit; rep%tol = inp%ci%tol; rep%running = .true.
+      call rep_write_running(rep, inp%workdir//inp%out_file)
+      call rep_write_json_running(rep, inp%workdir//rep%json_file)
+      flush (output_unit)
+    end if
     print '(a,a)', 'asr (augmented-space recursion)  ', inp%name
     if (inp%ci%dec%nsite > 0) then
       print '(a,a,a,f9.5,a,i0,a,i0,a,i0)', '  graph lattice ', trim(inp%ci%lattice), '  a(Bohr)=', inp%ci%alat, &
@@ -1256,7 +1274,7 @@ contains
         inp%start = 'atoms'
       end if
     end if
-    call class_scf(inp%ci, res, verbose=.true.)
+    call class_scf(inp%ci, res, verbose=.true., iter_hook=iter_report)
     t_scf = rep_wall() - t_scf
     if (present(res_out)) res_out = res
     ncomp = res%ncomp
@@ -1285,8 +1303,6 @@ contains
       ok = res%converged; return
     end if
 
-    nthr = 1
-    !$ nthr = omp_get_max_threads()
     call rep_from_class_scf(inp, res, rep, t0, nthr, start_d, start_t)
 
     dfile = inp%workdir//inp%dos_file
@@ -1324,6 +1340,30 @@ contains
 
     ok = res%converged
   contains
+    !> class_scf iter_hook: rank 0 rewrites asr.out and asr.json with the SCF history so far (status RUNNING)
+    subroutine iter_report(r)
+      use asr_runstats, only: memory_gb
+      type(class_scf_result_t), intent(in) :: r
+      integer :: q
+      if (.not. par_root()) return
+      rep%iter = r%iter; rep%converged = .false.; rep%nspin = r%nspin
+      rep%hist_etot = r%hist_etot; rep%hist_dv = r%hist_dv; rep%hist_denu = r%hist_denu; rep%hist_ef = r%hist_ef
+      rep%hist_npass = r%hist_npass; rep%hist_wall = r%hist_wall; rep%hist_moment = r%hist_moment; rep%hist_qnet = r%hist_qnet
+      if (rep%ncomp /= r%ncomp) then
+        rep%ncomp = r%ncomp
+        if (allocated(rep%comp)) deallocate (rep%comp)
+        allocate (rep%comp(r%ncomp))
+        do q = 1, r%ncomp
+          rep%comp(q)%label = trim(inp%species(r%comp_spec(q))%symbol)//'@'//trim(inp%subname(r%comp_cls(q)))
+          rep%comp(q)%weight_per_site = r%comp_w(q)
+        end do
+      end if
+      rep%wall_total = rep_wall() - t0
+      call memory_gb(rep%mem_rss_gb, rep%mem_peak_gb)
+      call rep_write_running(rep, inp%workdir//inp%out_file)
+      call rep_write_json_running(rep, inp%workdir//rep%json_file)
+    end subroutine iter_report
+
     real(dp) function avg_ws(kind)
       use asr_strconst, only: avg_ws_radius, standard_alpha
       character(len=*), intent(in) :: kind
@@ -1550,24 +1590,18 @@ contains
     close (u)
   end subroutine write_epi
 
-  !> Fill rep_run_t from recursion class_scf_result_t
-  subroutine rep_from_class_scf(inp, res, rep, t0, nthr, start_d, start_t)
+
+  !> The provenance part of the report (program, build, host, start, parallel set-up, input, files): known before the SCF, so
+  !> the run log and the RUNNING report show it at the start
+  subroutine rep_provenance(inp, rep, nthr, start_d, start_t)
     use iso_fortran_env, only: compiler_version, compiler_options
     use asr_build_info, only: git_rev, git_dirty
-    use asr_kinds, only: dp, pi
     use asr_mpi, only: par_size
-    use asr_strconst, only: avg_ws_radius, standard_alpha
-    use asr_contour, only: fermi_npole, fermi_nodes_count
-    use asr_runstats, only: cpu_seconds
     type(run_input_t), intent(in) :: inp
-    type(class_scf_result_t), intent(in) :: res
-    type(rep_run_t), intent(out) :: rep
-    real(dp), intent(in) :: t0
+    type(rep_run_t), intent(inout) :: rep
     integer, intent(in) :: nthr
     character(len=10), intent(in) :: start_d, start_t
-    real(dp) :: fsp, avw
-    integer :: p, sg, l, kap, k, i, j, n1, n2, nmax, dot
-
+    integer :: dot
     rep%prog_name = 'asr'
     rep%prog_version = '1.0.1'
     rep%git_rev = git_rev
@@ -1578,8 +1612,6 @@ contains
     rep%pid = get_pid()
     rep%start_date = start_d
     rep%start_time = start_t
-    call date_and_time(rep%finish_date, rep%finish_time)
-    rep%wall_total = rep_wall() - t0
     rep%mpi_ranks = par_size()
     rep%omp_threads = nthr
     rep%infile = inp%infile
@@ -1596,6 +1628,28 @@ contains
     if (len_trim(inp%ci%pot_out) > 0) rep%pot_file = inp%ci%pot_out
     rep%title = inp%name
     if (allocated(inp%resolved)) rep%resolved = inp%resolved
+  end subroutine rep_provenance
+
+  !> Fill rep_run_t from recursion class_scf_result_t
+  subroutine rep_from_class_scf(inp, res, rep, t0, nthr, start_d, start_t)
+    use asr_kinds, only: dp, pi
+    use asr_mpi, only: par_size
+    use asr_strconst, only: avg_ws_radius, standard_alpha
+    use asr_contour, only: fermi_npole, fermi_nodes_count
+    use asr_runstats, only: cpu_seconds, memory_gb
+    type(run_input_t), intent(in) :: inp
+    type(class_scf_result_t), intent(in) :: res
+    type(rep_run_t), intent(out) :: rep
+    real(dp), intent(in) :: t0
+    integer, intent(in) :: nthr
+    character(len=10), intent(in) :: start_d, start_t
+    real(dp) :: fsp, avw, rss_gb
+    integer :: p, sg, l, kap, k, i, j, n1, n2, nmax
+
+    call rep_provenance(inp, rep, nthr, start_d, start_t)
+    call date_and_time(rep%finish_date, rep%finish_time)
+    rep%wall_total = rep_wall() - t0
+    call memory_gb(rss_gb, rep%mem_peak_gb)
 
     ! Method
     rep%method = 'asr'

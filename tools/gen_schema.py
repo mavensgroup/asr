@@ -113,6 +113,7 @@ asr = {
     "alpha_scale": k(N, "Multiply the screening constants by this factor", 1, exclusiveMinimum=0),
     "common_alpha": k(B, "Diagnostic: one standard set of screening constants on every sphere", False),
     "depth_check": k(B, "After the last iteration evaluate the energy with chains cut by 4 and 8 steps", True),
+    "sum_rule_check": k(B, "Diagnostic 6 Ry contour pass at iteration 1; default: only if every sublattice holds one species"),
 }
 epi = {
     "shells": k(I, "Coordination shells per sublattice; 0 switches the calculation off", 0, minimum=0, maximum=20),

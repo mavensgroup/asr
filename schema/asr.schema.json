@@ -525,6 +525,10 @@
           "type": "boolean",
           "description": "After the last iteration evaluate the energy with chains cut by 4 and 8 steps",
           "default": true
+        },
+        "sum_rule_check": {
+          "type": "boolean",
+          "description": "Diagnostic 6 Ry contour pass at iteration 1; default: only if every sublattice holds one species"
         }
       },
       "additionalProperties": false
