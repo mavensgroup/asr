@@ -41,7 +41,7 @@ module asr_augcls
   public :: augn_basis, class_alloy_t, augcls_op, build_augcls_operator, augcls_set_start, augcls_set_params, augcls_freeze_site, &
             augcls_set_blocks, &
             augcls_rand, augcls_rand_c, augcls_set_class_conc, augcls_hp_c, augcls_project_c, augcls_leak_c, augcls_amp_c, augcls_free, &
-            augcls_freeze_any, augcls_set_chi, augcls_apply_c, hop_grouped
+            augcls_freeze_any, augcls_set_chi, augcls_apply_c
 
   type :: class_alloy_t
     integer :: nl = 9, nsp = 0, ncls = 0
@@ -60,16 +60,6 @@ module asr_augcls
     integer, allocatable :: rptr(:), cptr(:), rnode(:), cnode(:), cgop(:), nb(:), kcl(:), vptr(:)
     real(dp), allocatable :: val(:)
   end type corr_blocks_t
-
-  !> Bonds sorted by their 9 x 9 block.  The nodes are cut into chunks c (node(c) .. node(c+1)-1).  Chunk c has the groups
-  !> grp(c) .. grp(c+1)-1; every bond of group q has the block (type gt, slot gk, operation gg; gk = 0: the on-site block) and goes
-  !> from node lr to node li, lnk(q) .. lnk(q+1)-1.  A group holds at most hop_mlink bonds.
-  type :: hop_groups_t
-    integer :: nch = 0, ng = 0
-    integer, allocatable :: node(:), grp(:), gt(:), gk(:), gg(:), lnk(:), li(:), lr(:)
-  end type hop_groups_t
-  integer, parameter :: hop_mlink = 64, hop_mnode = 2048
-  logical :: hop_grouped = .false.                                !! hopping pass of the complex kernels: grouped bonds with dgemm
 
   type, extends(linop) :: augcls_op
     integer :: nn = 0, nl = 9, nslot = 0, nop = 1, nsmax = 1, ncls = 0, nsp = 0, start_l = 1, ntype = 1
@@ -93,7 +83,6 @@ module asr_augcls
     real(dp), pointer :: wk(:, :) => null()
     logical :: corr = .false.                                     !! correlated medium: the couplings cb replace the flip table
     type(corr_blocks_t), pointer :: cb => null()
-    type(hop_groups_t), pointer :: hg => null()                   !! bonds grouped by block
     real(dp) :: corr_lmin = 1.0_dp, corr_lmax = 1.0_dp            !! extreme eigenvalues of the metric of the configuration functions
   contains
     procedure :: apply => augcls_apply
@@ -420,7 +409,6 @@ contains
     complex(dp), intent(out), contiguous :: y(:)
     real(dp) :: ar(9), ai(9), tr(9), ti(9), f(9)
     integer :: i, k, r, g, t
-    if (hop_grouped) then; call hop_group_c(self, dd, x, y); return; end if
     !$omp parallel do private(k, r, g, t, ar, ai, tr, ti, f)
     do i = 1, self%nn
       t = self%stype(self%site(i))
@@ -441,95 +429,6 @@ contains
     end do
     !$omp end parallel do
   end subroutine hop_c
-
-  !> hop_c with the bonds sorted by block: the amplitudes of one group are gathered and multiplied with one dgemm
-  subroutine hop_group_c(self, dd, x, y)
-    class(augcls_op), intent(in) :: self
-    real(dp), intent(in) :: dd(9)
-    complex(dp), intent(in), contiguous :: x(:)
-    complex(dp), intent(out), contiguous :: y(:)
-    real(dp) :: p(9, 2, hop_mlink), q(9, 2, hop_mlink), f(9)
-    integer :: c, i, j, m, r, n, l0
-    associate (hg => self%hg)
-      !$omp parallel do private(i, j, m, r, n, l0, p, q, f) schedule(dynamic)
-      do c = 1, hg%nch
-        y(9 * hg%node(c) - 8:9 * hg%node(c + 1) - 9) = (0.0_dp, 0.0_dp)
-        do j = hg%grp(c), hg%grp(c + 1) - 1
-          l0 = hg%lnk(j) - 1; n = hg%lnk(j + 1) - hg%lnk(j)
-          do m = 1, n
-            r = hg%lr(l0 + m); f = dd * self%isq(r)
-            p(:, 1, m) = f * real(x(9 * r - 8:9 * r), dp); p(:, 2, m) = f * aimag(x(9 * r - 8:9 * r))
-          end do
-          if (hg%gk(j) == 0) then
-            call dgemm('N', 'N', 9, 2 * n, 9, 1.0_dp, self%block0(1, 1, hg%gt(j)), 9, p, 9, 0.0_dp, q, 9)
-          else
-            call dgemm('N', 'N', 9, 2 * n, 9, self%chi(hg%gg(j)), self%btab(1, 1, hg%gk(j), hg%gg(j), hg%gt(j)), 9, p, 9, 0.0_dp, q, 9)
-          end if
-          do m = 1, n
-            i = hg%li(l0 + m)
-            y(9 * i - 8:9 * i) = y(9 * i - 8:9 * i) + cmplx(q(:, 1, m), q(:, 2, m), dp)
-          end do
-        end do
-        do i = hg%node(c), hg%node(c + 1) - 1
-          y(9 * i - 8:9 * i) = (dd * self%sq(i)) * y(9 * i - 8:9 * i)
-        end do
-      end do
-      !$omp end parallel do
-    end associate
-  end subroutine hop_group_c
-
-  !> the groups of hop_groups_t from the bond tables hopr, hopg
-  subroutine hop_tables(op)
-    type(augcls_op), intent(inout) :: op
-    integer, allocatable :: cnt(:, :, :), pos(:, :, :)
-    integer :: c, i, k, g, t, r, pass, ng, nl, n, i1, i2
-    character(len=8) :: ev
-    call get_environment_variable('ASR_HOP', ev)                        ! temporary, for the timing of the two forms
-    if (ev == 'grouped') hop_grouped = .true.
-    allocate (op%hg)
-    associate (hg => op%hg)
-      hg%nch = (op%nn + hop_mnode - 1) / hop_mnode
-      allocate (hg%node(hg%nch + 1), hg%grp(hg%nch + 1))
-      hg%node = [(min((c - 1) * hop_mnode, op%nn) + 1, c=1, hg%nch + 1)]
-      allocate (cnt(0:op%nslot, op%nop, op%ntype), pos(0:op%nslot, op%nop, op%ntype))
-      nl = op%nn + count(op%hopr /= 0)
-      allocate (hg%li(nl), hg%lr(nl))
-      do pass = 1, 2                                                    ! 1: number of groups; 2: the tables
-        ng = 0; nl = 0
-        do c = 1, hg%nch
-          i1 = hg%node(c); i2 = hg%node(c + 1) - 1
-          hg%grp(c) = ng + 1; cnt = 0
-          do i = i1, i2
-            t = op%stype(op%site(i)); cnt(0, 1, t) = cnt(0, 1, t) + 1
-            do k = 1, op%nslot
-              if (op%hopr(k, i) /= 0) cnt(k, op%hopg(k, i), t) = cnt(k, op%hopg(k, i), t) + 1
-            end do
-          end do
-          do t = 1, op%ntype; do g = 1, op%nop; do k = 0, op%nslot
-            pos(k, g, t) = nl; n = cnt(k, g, t)
-            do while (n > 0)
-              ng = ng + 1
-              if (pass == 2) then; hg%gt(ng) = t; hg%gk(ng) = k; hg%gg(ng) = g; hg%lnk(ng) = nl + 1; end if
-              nl = nl + min(n, hop_mlink); n = n - hop_mlink
-            end do
-          end do; end do; end do
-          if (pass == 1) cycle
-          do i = i1, i2
-            t = op%stype(op%site(i))
-            do k = 0, op%nslot
-              if (k == 0) then; r = i; g = 1; else; r = op%hopr(k, i); g = op%hopg(k, i); end if
-              if (r == 0) cycle
-              pos(k, g, t) = pos(k, g, t) + 1
-              hg%li(pos(k, g, t)) = i; hg%lr(pos(k, g, t)) = r
-            end do
-          end do
-        end do
-        hg%grp(hg%nch + 1) = ng + 1
-        if (pass == 1) allocate (hg%gt(ng), hg%gk(ng), hg%gg(ng), hg%lnk(ng + 1))
-      end do
-      hg%lnk(ng + 1) = nl + 1; hg%ng = ng
-    end associate
-  end subroutine hop_tables
 
   !> ar = ar + b tr, ai = ai + b ti
   pure subroutine add9(b, tr, ti, ar, ai)
@@ -923,7 +822,6 @@ contains
     if (associated(op%stab)) deallocate (op%stab)
     if (associated(op%wk)) deallocate (op%wk)
     if (associated(op%cb)) deallocate (op%cb)
-    if (associated(op%hg)) deallocate (op%hg)
     op%nn = 0
   end subroutine augcls_free
 
@@ -1165,7 +1063,6 @@ contains
       end do
     end if
     if (present(cmed)) call corr_tables()
-    call hop_tables(op)
     allocate (op%wk(9 * st%n, 8))
     call augcls_set_start(op, 1, dmat)
   contains

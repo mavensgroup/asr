@@ -160,35 +160,29 @@ contains
     call augcls_free(op)
   end subroutine part_zero
 
-  !> the complex kernels of the chains against the real ones, with both forms of the hopping pass: the species parameters of the
-  !> test; D the same for every species and e = 0 (route edc); also o = 0 (route ed3)
+  !> the complex kernels of the chains against the real ones: the species parameters of the test; D the same for every
+  !> species and e = 0 (route edc); also o = 0 (route ed3)
   subroutine complex_kernels(o, what)
     type(augcls_op), intent(inout) :: o
     character(len=*), intent(in) :: what
     type(class_alloy_t) :: mk
     real(dp), allocatable :: r(:, :), s1(:), s2(:)
     complex(dp), allocatable :: x(:), y(:)
-    real(dp) :: e(2)
-    integer :: n, k, ih
-    logical :: grp0
+    real(dp) :: e
+    integer :: n, k
     n = o%dim(); allocate (r(n, 2), s1(n), s2(n), x(n), y(n))
     call random_number(r); r = r - 0.5_dp; x = cmplx(r(:, 1), r(:, 2), dp)
-    mk = mdl; e = 0.0_dp; grp0 = hop_grouped
+    mk = mdl; e = 0.0_dp
     do k = 1, 3
       if (k >= 2) then; mk%d = spread(mdl%d(:, 1), 2, 3); mk%e = 0.0_dp; end if
       if (k == 3) mk%o = 0.0_dp
       call augcls_set_params(o, mk)
       call o%apply(r(:, 1), s1); call o%apply(r(:, 2), s2)
-      do ih = 1, 2
-        hop_grouped = ih == 2
-        call augcls_apply_c(o, x, y); e(ih) = max(e(ih), maxval(abs(y - cmplx(s1, s2, dp))))
-        if (k == 3) then; call augcls_hp_c(o, x, y); e(ih) = max(e(ih), maxval(abs(y - cmplx(s1, s2, dp)))); end if
-      end do
+      call augcls_apply_c(o, x, y); e = max(e, maxval(abs(y - cmplx(s1, s2, dp))))
+      if (k == 3) then; call augcls_hp_c(o, x, y); e = max(e, maxval(abs(y - cmplx(s1, s2, dp)))); end if
     end do
-    hop_grouped = grp0
     call augcls_set_params(o, mdl)
-    call check_close(e(1), 0.0_dp, 1.0e-12_dp, what//': complex kernels, node by node == real kernel')
-    call check_close(e(2), 0.0_dp, 1.0e-12_dp, what//': complex kernels, grouped bonds == real kernel')
+    call check_close(e, 0.0_dp, 1.0e-12_dp, what//': complex kernels == real kernel')
   end subroutine complex_kernels
 
   ! ---------------------------------------------------------------- reference by enumeration
