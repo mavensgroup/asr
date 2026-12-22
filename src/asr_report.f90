@@ -628,7 +628,7 @@ contains
     end if
     select case (trim(r%start))
     case ('endpoints')
-      call wline(u, ' start potential    : end members (one ordered SCF per species of each disordered sublattice)')
+      call wline(u, ' start potential    : end members (one ordered SCF per species, disordered sublattices)')
     case ('atoms')
       call wline(u, ' start potential    : superposed free atoms')
     case ('file')
@@ -1213,7 +1213,7 @@ contains
       if (r%nchain_cap > 0) then
         if (cap_harmless(r)) then; st = 'OK'; else; st = 'WARN'; end if
         call wcheck(u, 'chains at recursion_steps above chain_tol', trim(itoa(int(r%nchain_cap))) // ' of ' // &
-                    trim(itoa(int(r%nchain))), '0 or resolved', st)
+                    trim(itoa(int(r%nchain))), 'depth check', st)
       end if
       call wcheck(u, 'recursion depth used, mean', trim(ftoa(r%depth_mean, 2)) // ' of ' // trim(itoa(r%nrec)), '-', 'info')
       call wcheck(u, 'bp tail fallbacks, last iteration', trim(itoa(r%nfall)), '-', 'info')
