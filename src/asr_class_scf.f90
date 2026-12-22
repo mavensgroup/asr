@@ -1065,7 +1065,7 @@ contains
       if (vb .and. .not. res%etot_depth_ok) print '(a)', '  WARNING: E_total depends on the chain depth by more than 0.25 mRy/site: '// &
         'raise recursion_steps or fermi_kt (manual, theory/recursion)'
     end if
-    if (res%nchain_cap > 0) print '(a,i0,a,i0,a)', trim(merge('  note:   ', '  WARNING:', res%depth_checked .and. &
+    if (vb .and. res%nchain_cap > 0) print '(a,i0,a,i0,a)', trim(merge('  note:   ', '  WARNING:', res%depth_checked .and. &
       res%charge_depth_ok .and. res%etot_depth_ok)) // ' ', res%nchain_cap, ' of ', res%nchain, &
       ' chains reached recursion_steps without meeting chain_tol (last iteration)'
     if (res%nclamp > 0) print '(a,i0,a)', '  WARNING: E_nu held at the top of its band window in the last iteration (', res%nclamp, &
@@ -1277,7 +1277,7 @@ contains
       if (.not. say) return
       if (vb) print '(a,f8.2,a,f5.1,a)', '  chain resolution at the lowest Matsubara node: 2 m ln(rho) =', res%chain_alpha, &
         '  (resolved from', chain_alpha_min, ')'
-      if (res%chain_alpha < chain_alpha_min) then
+      if (vb .and. res%chain_alpha < chain_alpha_min) then          ! quiet runs (end members, tests): in the result only
         print '(a,i0,a,f7.2,a)', '  WARNING: the chains do not resolve the lowest Matsubara node: ', nlev, &
           ' steps at fermi_kt =', 1.0e3_dp * inp%fermi_kt, ' mRy.  Charges, moments and energies then depend on the tail.'
         print '(a,i0,a)', '           Needed: about ', ceiling(0.5_dp * chain_alpha_min / lmin), &
