@@ -322,7 +322,8 @@ contains
   ! Complex kernels of the chains.  They work in normalised coordinates throughout and treat the real and the imaginary part in
   ! one pass over the tables.  The arithmetic is that of the real kernels above up to rounding, with three exact simplifications:
   ! a species parameter that is the same for every species is a diagonal product, because the local basis is orthonormal; D is
-  ! then part of the hopping pass; zero parameters are skipped.
+  ! then part of the hopping pass; zero parameters are skipped.  The first one holds on the states that a chain can reach.  Local
+  ! states of species with zero weight (class_mt) are not among them.  There the real kernels give 0, these the parameter.
 
   !> y = H x for complex x in normalised coordinates,  H = E_nu + h - h o h  (augcls_apply on both parts)
   subroutine augcls_apply_c(self, x, y)

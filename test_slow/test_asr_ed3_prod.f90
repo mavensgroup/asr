@@ -1,5 +1,8 @@
 !> Production routine of route ed3 (asr_ed3 on asr_augcls), run before any desktop gate:
-!>  (P1) augcls_hp_c == augcls_apply with o = e = 0 (one application of S instead of two).
+!>  (P1) augcls_hp_c == augcls_apply with o = e = 0 (one application of S instead of two): on random vectors when every species
+!>       of every class has weight, and on the vectors of a chain when some conditional concentrations are zero.  Local states of
+!>       species without weight (asr_augcls::class_mt) never enter a chain.  On them alone the two routines differ: a parameter
+!>       that is the same for every species gives 0 there in augcls_apply and the parameter in augcls_hp_c.
 !>  (P2) ring of 5, four species, classes, conditional first shell: ed3_blocks == exact conditional configuration average of
 !>       G11, (hG)11, (hGh)11 of K = E O - H (bands_core form), for the parameters of ed3_setup.
 !>  (P3) ordered ring: Fermi-contour integrals of the blocks == occupied sums over the eigenpairs of the dense pencil (H, O), and the
@@ -170,7 +173,7 @@ contains
     type(ed3_t) :: ed
     type(ed3_work_t) :: wk
     integer :: perm(n, 1), i, j, cen, kz, cf(n), q, c, ncfg, l0, il
-    real(dp) :: dmat(9, 9, 1), pc, eb(3), eapply, easym, u
+    real(dp) :: dmat(9, 9, 1), pc, eb(3), eapply, echain, easym, u
     real(dp), allocatable :: xr(:), yr(:)
     complex(dp), allocatable :: xc(:), yc(:)
     complex(dp) :: z, bk(0:3), b11, bh, bhh, d11, dh, dhh
@@ -188,13 +191,12 @@ contains
     perm(:, 1) = [(i, i=1, n)]
     dmat = 0.0_dp; do l = 1, 9; dmat(l, l, 1) = 1.0_dp; end do
     fl = .true.; fl(1) = .false.
-    eb = 0.0_dp; eapply = 0.0_dp; easym = 0.0_dp
+    eb = 0.0_dp; eapply = 0.0_dp; echain = 0.0_dp; easym = 0.0_dp
     do j = 1, 3
       cen = mdl%spc(j, 3)
       call ed3_setup(mdl, pp, alpha, cen, ed)
       call build_augcls_operator(g, mdl, rcls, perm, dmat, 1, 80, op, flippable=fl)
       call augcls_freeze_site(op, 1, cen)
-      call augcls_set_class_conc(op, 4, c4(:, j)); call augcls_set_class_conc(op, 5, c5(:, j))
       if (j == 1) print '(a,i0,a)', '  ring SRO: ', op%nn, ' augmented nodes'
       call ed3_work_init(wk, op%dim())
       if (allocated(xr)) deallocate (xr, yr, xc, yc)
@@ -204,6 +206,18 @@ contains
       xc = cmplx(xr, 0.7_dp * xr, dp)
       call augcls_hp_c(op, xc, yc)
       eapply = max(eapply, maxval(abs(yc - cmplx(yr, 0.7_dp * yr, dp))))
+      call augcls_set_class_conc(op, 4, c4(:, j)); call augcls_set_class_conc(op, 5, c5(:, j))    ! some are zero
+      xr = 0.0_dp
+      do i = 1, 9; call random_number(u); xr(i) = u - 0.5_dp; end do     ! the start node, then the vectors H^k x of its chain
+      do i = 1, 20
+        xr = xr / norm2(xr)
+        call op%apply(xr, yr)
+        xc = cmplx(xr, 0.7_dp * xr, dp)
+        call augcls_hp_c(op, xc, yc)
+        echain = max(echain, maxval(abs(yc - cmplx(yr, 0.7_dp * yr, dp))))
+        xr = yr
+      end do
+      call check(count(abs(xr) > 0.0_dp) > op%dim() / 4, 'the chain vectors fill a large part of the node set')
       do il = 1, 2
         l0 = merge(1, 5, il == 1)
         call augcls_set_start(op, l0, dmat)
@@ -236,7 +250,8 @@ contains
       end do
     end do
     print '(a,3es10.3,a,es10.3)', '  ring SRO: production vs conditional average G11, hG, hGh', eb, '   |dq1| ', easym
-    call check_close(eapply, 0.0_dp, 1.0e-13_dp, 'augcls_hp_c == augcls_apply with o = e = 0')
+    call check_close(eapply, 0.0_dp, 1.0e-13_dp, 'augcls_hp_c == augcls_apply with o = e = 0 (random vectors, no zero concentration)')
+    call check_close(echain, 0.0_dp, 1.0e-13_dp, 'augcls_hp_c == augcls_apply with o = e = 0 (chain vectors, zero concentrations)')
     call check_close(maxval(eb), 0.0_dp, 1.0e-9_dp, 'ring SRO: ed3_blocks == exact conditional configuration average')
     call check_close(easym, 0.0_dp, 1.0e-9_dp, 'ring SRO: the two chains agree on q1')
   end subroutine ring_sro
