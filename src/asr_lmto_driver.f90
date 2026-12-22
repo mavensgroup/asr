@@ -324,6 +324,7 @@ contains
     if (allocated(res%hist_etot)) rep%hist_etot = res%hist_etot
     if (allocated(res%hist_dv)) rep%hist_dv = res%hist_dv
     if (allocated(res%hist_denu)) rep%hist_denu = res%hist_denu
+    if (allocated(res%hist_drift)) rep%hist_drift = res%hist_drift
     if (allocated(res%hist_ef)) rep%hist_ef = res%hist_ef
     if (allocated(res%hist_wall)) rep%hist_wall = res%hist_wall
     if (allocated(res%hist_moment)) rep%hist_moment = res%hist_moment

@@ -11,6 +11,7 @@
 !>   - Standardized self-describing DOS file headers
 module asr_report
   use asr_kinds, only: dp, i8, pi, ry_to_ev
+  use asr_mixing, only: mix_drift_limit
   use asr_runstats, only: run_timer_t, n_tb, tb_name, tb_setup, tb_params, tb_chains, tb_below, tb_dos, &
                           tb_bands, tb_density, tb_mix, tb_io, n_et, et_name, et_band, et_core, et_dc, &
                           et_hartree, et_xc, et_mad, et_sim, et_hubbard, wall_seconds
@@ -258,6 +259,7 @@ module asr_report
     real(dp), allocatable :: hist_etot(:)
     real(dp), allocatable :: hist_dv(:)
     real(dp), allocatable :: hist_denu(:)
+    real(dp), allocatable :: hist_drift(:)      !! charge or moment change still to come (asr_mixing::mix_to_come)
     real(dp), allocatable :: hist_ef(:)
     integer, allocatable :: hist_npass(:)
     real(dp), allocatable :: hist_wall(:)
@@ -1167,6 +1169,11 @@ contains
     if (r%converged) then; st = 'OK'; else; st = 'FAIL'; end if
     call wcheck(u, 'SCF converged (dV)', trim(esf(r%hist_dv(max(1, r%iter)), 1)) // ' Ry', trim(esf(r%tol, 1)) // ' Ry', st)
 
+    if (allocated(r%hist_drift)) then
+      if (r%hist_drift(max(1, r%iter)) < mix_drift_limit * r%tol) then; st = 'OK'; else; st = 'FAIL'; end if
+      call wcheck(u, 'charge / moment change still to come', trim(esf(min(r%hist_drift(max(1, r%iter)), 9.9e99_dp), 1)), &
+                  trim(esf(mix_drift_limit * r%tol, 1)), st)
+    end if
     if (allocated(r%hist_denu)) then
       if (r%converge_enu) then
         if (r%hist_denu(max(1, r%iter)) < r%tol) then; st = 'OK'; else; st = 'FAIL'; end if
@@ -1607,6 +1614,8 @@ contains
 
     write (u, '(a)') '  "checks": {'
     write (u, '(a,i0,a)') '    "nnoncausal": ', r%nnoncausal, ','
+    if (allocated(r%hist_drift)) write (u, '(a,es24.16,a)') '    "charge_moment_change_to_come": ', &
+      min(r%hist_drift(max(1, r%iter)), 9.9e99_dp), ','
     write (u, '(a,es24.16,a)') '    "atom_bond_alat": ', r%atom_nn, ','
     write (u, '(a,a,a)') '    "range_reaches_atom_bond": ', trim(merge('true ', 'false', r%range_ok)), ','
     write (u, '(a,i0,a)') '    "nnode": ', r%nnode, ','

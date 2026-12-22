@@ -1109,6 +1109,7 @@ contains
       if (par_root()) print '(a,a8,a,a4,a,l1,a,i0,a,f10.6,a,es9.2)', '    end member ', inp%subname(rsub(irun)), ' = ', &
         inp%species(inp%ci%spc(rk(irun), rsub(irun)))%symbol, '  converged=', er%converged, '  iterations=', er%iter, &
         '  E_F=', er%ef, '  dV=', er%dv
+      if (par_root() .and. nsp == 2) print '(a,*(f9.4))', '      moment per component (muB): ', er%comp(:)%moment
       if (par_root() .and. .not. er%converged) print '(a)', '    WARNING: end member not converged; its last potential is used'
     end do
     jfile = inp%workdir//'start_endpoints.pot'
@@ -1350,6 +1351,7 @@ contains
       if (.not. par_root()) return
       rep%iter = r%iter; rep%converged = .false.; rep%nspin = r%nspin
       rep%hist_etot = r%hist_etot; rep%hist_dv = r%hist_dv; rep%hist_denu = r%hist_denu; rep%hist_ef = r%hist_ef
+      rep%hist_drift = r%hist_drift
       rep%hist_npass = r%hist_npass; rep%hist_wall = r%hist_wall; rep%hist_moment = r%hist_moment; rep%hist_qnet = r%hist_qnet
       if (rep%ncomp /= r%ncomp) then
         rep%ncomp = r%ncomp
@@ -1862,6 +1864,7 @@ contains
     if (allocated(res%hist_etot)) rep%hist_etot = res%hist_etot
     if (allocated(res%hist_dv)) rep%hist_dv = res%hist_dv
     if (allocated(res%hist_denu)) rep%hist_denu = res%hist_denu
+    if (allocated(res%hist_drift)) rep%hist_drift = res%hist_drift
     if (allocated(res%hist_ef)) rep%hist_ef = res%hist_ef
     if (allocated(res%hist_npass)) rep%hist_npass = res%hist_npass
     if (allocated(res%hist_wall)) rep%hist_wall = res%hist_wall

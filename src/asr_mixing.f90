@@ -13,27 +13,53 @@
 !> convergence the two tests fired every few iterations and reduced Anderson to linear mixing, which crawls along soft modes.
 !> After a restart the history is refilled from column 1 (nfill counts the pairs since the restart): the fit uses columns 1..nh,
 !> so writing on at the old ring position left the newest pair out and fitted stale pairs from before the restart.
+!>
+!> A small residual is not a small error.  Along a soft mode, dF/dx = 1 - eps, the residual is eps times the distance to the
+!> fixed point.  Near a Stoner instability 1/eps was about 60 (random fcc Fe-Ni-Cr, almost non-magnetic state): the residual passed
+!> the tolerance while the moment still fell by a quarter per iteration.  A limit on the next step alone does not help: when the
+!> history no longer resolves the mode, the iteration stands still far from the fixed point, and its steps are small.  In both
+!> cases the residual hardly changes from step to step.  steps_left = |r_k| / |r_k - r_k-1| says how many more steps like the last
+!> one would bring the residual to zero, and mix_to_come the change of an observable that is still to come.
 module asr_mixing
   use asr_lapack, only: dgesv
   use asr_kinds, only: dp
   implicit none
   private
-  public :: anderson_t, anderson_init, anderson_step
+  public :: anderson_t, anderson_init, anderson_step, mix_to_come, mix_drift_limit
 
   type :: anderson_t
     integer :: n = 0, m = 0, nh = 0, k = 0, nfill = 0
     integer :: nrestart = 0                     !! restarts so far (diagnostic)
+    real(dp) :: steps_left = huge(1.0_dp)       !! |r_k| / |r_k - r_k-1| in the metric; huge before the second step
     real(dp), allocatable :: dx(:, :), dr(:, :), xold(:), rold(:)
   end type anderson_t
+
+  !> The SCF is converged only if mix_to_come of the net charges (e) and moments (muB) is below this factor times the tolerance
+  !> of the potential (Ry): 1e-3 e and muB at the tolerance 1e-5 Ry, the accuracy that the depth check asks for
+  real(dp), parameter :: mix_drift_limit = 1.0e2_dp
 
 contains
 
   subroutine anderson_init(a, n, m)
     type(anderson_t), intent(out) :: a
     integer, intent(in) :: n, m
-    a%n = n; a%m = m; a%nh = 0; a%k = 0; a%nfill = 0; a%nrestart = 0
+    a%n = n; a%m = m; a%nh = 0; a%k = 0; a%nfill = 0; a%nrestart = 0; a%steps_left = huge(1.0_dp)
     allocate (a%dx(n, m), a%dr(n, m), a%xold(n), a%rold(n))
   end subroutine anderson_init
+
+  !> Change of an observable that is still to come, from its change dobs >= 0 in the last step: dobs times the steps left (at least
+  !> one).  An estimate, not a bound: it takes the residual and its last change as parallel.  huge before the second step.
+  pure real(dp) function mix_to_come(a, dobs) result(c)
+    type(anderson_t), intent(in) :: a
+    real(dp), intent(in) :: dobs
+    c = 0.0_dp
+    if (a%k < 2) then
+      c = huge(1.0_dp)
+    else if (dobs > 0.0_dp) then
+      c = huge(1.0_dp)
+      if (a%steps_left < 1.0e30_dp) c = dobs * max(1.0_dp, a%steps_left)
+    end if
+  end function mix_to_come
 
   !> xin: the input of this iteration, xout = F(xin); returns xnext.
   !> w (optional): weights of the inner products (the least-squares metric); default 1.
@@ -44,7 +70,7 @@ contains
     real(dp), intent(in), optional :: w(:)
     logical, intent(in), optional :: safeguard
     real(dp), intent(in), optional :: beta_restart
-    real(dp) :: r(size(xin)), rprev, wt(size(xin)), br
+    real(dp) :: r(size(xin)), rprev, wt(size(xin)), br, rn, dn
     integer :: slot
     logical :: guard
     r = xout - xin
@@ -52,6 +78,15 @@ contains
     guard = .true.; if (present(safeguard)) guard = safeguard
     br = beta; if (present(beta_restart)) br = beta_restart
     rprev = huge(1.0_dp); if (a%k > 0) rprev = sqrt(sum(wt * a%rold**2))
+    a%steps_left = huge(1.0_dp)
+    if (a%k > 0) then
+      rn = sqrt(sum(wt * r**2)); dn = sqrt(sum(wt * (r - a%rold)**2))
+      if (rn <= tiny(1.0_dp)) then
+        a%steps_left = 0.0_dp
+      else if (dn > 1.0e-30_dp * rn) then
+        a%steps_left = rn / dn
+      end if
+    end if
     if (guard .and. a%k > 0 .and. sqrt(sum(wt * r**2)) > 2.0_dp * rprev) call restart()    ! residual blew up: restart the history
     if (a%k > 0) then
       slot = mod(a%nfill, a%m) + 1

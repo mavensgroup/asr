@@ -18,7 +18,7 @@ module asr_asa
   use asr_lmto_ham, only: potpar_t, to_alpha, o_alpha
   use asr_lmto_cell
   use asr_ewald, only: madelung_phi
-  use asr_mixing, only: anderson_t, anderson_init, anderson_step
+  use asr_mixing, only: anderson_t, anderson_init, anderson_step, mix_to_come, mix_drift_limit
   use asr_tetra, only: tetra_weights, tetra_fermi
   use asr_strconst, only: sphere_alpha
   use asr_runstats
@@ -96,6 +96,7 @@ module asr_asa
     !! SCF history, rows 1:iter (dV in Ry; moment in mu_B and qnet in electrons per class; total energy per atom in Ry)
     real(dp), allocatable :: hist_dv(:), hist_ef(:), hist_moment(:, :), hist_qnet(:, :), hist_etot(:)
     real(dp), allocatable :: hist_denu(:)            !! max |E_nu,out - E_nu,in| per iteration (Ry)
+    real(dp), allocatable :: hist_drift(:)           !! charge or moment change still to come (asr_mixing::mix_to_come), per iteration
     !> report data, last iteration.  eterm(n_et): the terms of etot per atom (asr_runstats et_*; their sum is etot to rounding;
     !> et_sim is 0: no alloy); ecomp(n_et, class): the same per atom of the class (eterm = sum_c natc_c ecomp(:, c) / nat).
     real(dp) :: eterm(n_et) = 0.0_dp
@@ -187,7 +188,7 @@ contains
     allocate (res%hist_dv(inp%maxit), res%hist_ef(inp%maxit), res%hist_moment(inp%maxit, ncl), res%hist_qnet(inp%maxit, ncl), &
               res%hist_etot(inp%maxit), esum(ncl))
     res%hist_dv = 0.0_dp; res%hist_ef = 0.0_dp; res%hist_moment = 0.0_dp; res%hist_qnet = 0.0_dp; res%hist_etot = 0.0_dp
-    allocate (res%hist_denu(inp%maxit)); res%hist_denu = 0.0_dp
+    allocate (res%hist_denu(inp%maxit), res%hist_drift(inp%maxit)); res%hist_denu = 0.0_dp; res%hist_drift = huge(1.0_dp)
     allocate (res%hist_wall(inp%maxit), ecl(n_et, ncl)); res%hist_wall = 0.0_dp; ecl = 0.0_dp
     vmad = 0.0_dp
     allocate (phimad(cell%nat, cell%nat), qatom(cell%nat), vmad_at(cell%nat))
@@ -518,6 +519,8 @@ contains
       res%iter = it; res%dv = dv; res%ef = ef; res%etot = etot; res%eband = eband; res%sumev = sumev
       res%hist_dv(it) = dv; res%hist_ef(it) = ef; res%hist_etot(it) = etot; res%hist_denu(it) = denu
       do ic = 1, ncl; res%hist_moment(it, ic) = cr(ic)%moment; res%hist_qnet(it, ic) = cr(ic)%qnet; end do
+      if (it > 1) res%hist_drift(it) = mix_to_come(mixer, max(maxval(abs(res%hist_moment(it, :) - res%hist_moment(it - 1, :))), &
+                                                               maxval(abs(res%hist_qnet(it, :) - res%hist_qnet(it - 1, :)))))
       if (vb) then
         write (*, '(a,i4,a,es10.3,a,f10.6)', advance='no') 'it', it, '  dV=', dv, '  EF=', ef
         write (*, '(a)', advance='no') '  m='
@@ -535,7 +538,9 @@ contains
             hubo(1:nsp, ic), hubv(1:nsp, ic)
         end do
       end if
-      if (merge(max(dv, denu), dv, inp%converge_enu) < inp%tol .and. it > 3) then; res%converged = (res%nclamp == 0); exit; end if
+      if (merge(max(dv, denu), dv, inp%converge_enu) < inp%tol .and. res%hist_drift(it) < mix_drift_limit * inp%tol .and. it > 3) then
+        res%converged = (res%nclamp == 0); exit
+      end if
     end do
     if (res%nclamp > 0 .and. vb) print '(a,i0,a)', '  WARNING: E_nu held at the top of its band window in the last iteration (', res%nclamp, &
       ' channels): not a fixed point, the result depends on the window margin'

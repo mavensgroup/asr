@@ -63,6 +63,34 @@ program test_mixing
     call check(b%nrestart >= 1 .and. abs(yn(1) - sec) < 1.0e-6_dp * (1.0_dp + abs(sec)), &
                'after a restart the step uses the newest pair (secant through the last two iterates)')
   end block
+  ! change still to come (mix_to_come).  Soft mode: r = -eps x, eps = 0.017, moved by linear steps of 0.2 r as when the history does not
+  ! resolve the mode.  The residual is 60 times smaller than the error.  The estimate must give the distance |x| to the fixed point.
+  block
+    type(anderson_t) :: b
+    real(dp) :: y(2), yo(2), yn(2), yprev, c
+    real(dp), parameter :: eps = 0.017_dp
+    integer :: k
+    call anderson_init(b, 2, 6)
+    y = [0.02_dp, 0.0_dp]; yprev = 0.0_dp
+    do k = 1, 12
+      yo = y - eps * y
+      call anderson_step(b, y, yo, 0.2_dp, yn)
+      if (k == 1) call check(mix_to_come(b, 0.0_dp) > 1.0e30_dp, 'to come: nothing is known after one step')
+      c = mix_to_come(b, abs(y(1) - yprev))
+      yprev = y(1)
+      if (k < 12) y = y + 0.2_dp * (yo - y)
+    end do
+    print '(a,3es10.2)', '    soft mode: residual, step, estimated change to come ', abs(yo(1) - y(1)), 0.2_dp * abs(yo(1) - y(1)), c
+    call check_close(c, abs(y(1)), 1.0e-12_dp, 'to come: the estimate is the distance to the fixed point of a soft mode')
+    call check(abs(yo(1) - y(1)) < 0.02_dp * c, 'test sensitivity: residual and next step are far below that distance')
+    ! a well-behaved map: the residual falls by 10 per step, the estimate is the last change itself
+    call anderson_init(b, 2, 6)
+    y = [1.0_dp, 0.5_dp]
+    do k = 1, 4; yo = 0.0_dp; call anderson_step(b, y, yo, 0.2_dp, yn); yprev = y(1); if (k < 4) y = 0.1_dp * y; end do
+    call check_close(mix_to_come(b, 0.009_dp), 0.009_dp, 1.0e-15_dp, 'to come: fast convergence, the last change')
+    call anderson_step(b, y, y, 0.2_dp, yn)
+    call check(mix_to_come(b, 0.0_dp) == 0.0_dp .and. b%steps_left == 0.0_dp, 'to come: zero at the fixed point')
+  end block
   call report()
 contains
   function G1(y) result(f_)

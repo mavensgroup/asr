@@ -78,7 +78,7 @@ module asr_class_scf
   use asr_contour, only: contour_nodes_closed, contour_nodes_fermi, fermi_npole, fermi_nodes_count, gauss_legendre, &
                          contour_nodes_fermi_dos, fermi_dos_nodes_count, sommerfeld_t0, thermal_dos_check, thermal_depth_cuts, &
                          depth_probe
-  use asr_mixing, only: anderson_t, anderson_init, anderson_step
+  use asr_mixing, only: anderson_t, anderson_init, anderson_step, mix_to_come, mix_drift_limit
   use asr_screening, only: screen_t, screen_structure, screen_matrix, screen_update, screen_project, mode_f, screen_structure_shells
   use asr_epi
   use asr_corrmed, only: corr_shell_t, corr_medium_t, corr_medium_build, corr_pair_moment
@@ -172,6 +172,9 @@ module asr_class_scf
     !> per iteration, rows 1:iter: E_F passes (contour evaluations), wall seconds, largest change of E_nu before mixing (Ry)
     integer, allocatable :: hist_npass(:)
     real(dp), allocatable :: hist_wall(:), hist_denu(:)
+    !> per iteration: estimated change of a net charge (e) or moment (muB) that is still to come (asr_mixing::mix_to_come); the SCF
+    !> is converged only below mix_drift_limit x tolerance
+    real(dp), allocatable :: hist_drift(:)
     !> last iteration: mean recursion depth used per chain (edc) and bp tail fallbacks; Anderson restarts in the run, history used
     real(dp) :: depth_mean = 0.0_dp
     integer :: nfall = 0, mix_nrestart = 0, mix_nh = 0
@@ -262,8 +265,9 @@ module asr_class_scf
   real(dp), parameter, public :: charge_depth_tol = 1.0e-3_dp
   !> resolution of the chains at the lowest Matsubara node (chain_alpha): the rule of the manual (theory/recursion)
   real(dp), parameter, public :: chain_alpha_min = 4.5_dp
-  !> the SCF is converged after this many iterations in a row below the tolerance: near a noise floor of the chains one
-  !> iteration can fall below it by chance
+  !> the SCF is converged after this many iterations in a row that meet the test: near a noise floor of the chains one
+  !> iteration can fall below the tolerance by chance.  The test: dV below the tolerance, and the change of the charges and moments
+  !> still to come (hist_drift) below mix_drift_limit x tolerance
   integer, parameter, public :: conv_in_row = 2
 
   type :: class_op_t
@@ -608,6 +612,7 @@ contains
     if (ef_in < huge(1.0_dp)) ef = ef_in                 ! E_F of the start potential's run
     allocate (res%hist_dv(inp%maxit), res%hist_ef(inp%maxit), res%hist_moment(inp%maxit, ncomp), res%hist_qnet(inp%maxit, ncomp), &
               res%hist_etot(inp%maxit), esum(ncomp))
+    allocate (res%hist_drift(inp%maxit)); res%hist_drift = huge(1.0_dp)
     allocate (res%hist_npass(inp%maxit), res%hist_wall(inp%maxit), res%hist_denu(inp%maxit), ecp(n_et, ncomp), &
               res%dosef(ncomp, nsp, 0:2))
     res%hist_npass = 0; res%hist_wall = 0.0_dp; res%hist_denu = 0.0_dp; ecp = 0.0_dp; res%dosef = 0.0_dp
@@ -969,6 +974,8 @@ contains
       res%hist_dv(it) = dv; res%hist_ef(it) = ef; res%hist_etot(it) = etot
       res%hist_moment(it, :) = cr(:)%moment; res%hist_qnet(it, :) = cr(:)%qnet
       res%hist_npass(it) = npass; res%hist_denu(it) = denu
+      if (it > 1) res%hist_drift(it) = mix_to_come(mixer, max(maxval(abs(res%hist_moment(it, :) - res%hist_moment(it - 1, :))), &
+                                                               maxval(abs(res%hist_qnet(it, :) - res%hist_qnet(it - 1, :)))))
       res%ecomp = ecp; res%eterm = matmul(ecp, w)
       res%dosef = dosef(:, 1:nsp, :); res%qcell = qcell
       res%mix_nrestart = mixer%nrestart; res%mix_nh = mixer%nh
@@ -997,6 +1004,8 @@ contains
           print '(a,i0,a,i0,a)', '      edc: -Im G not positive at ', npsd, ' of ', nnode, ' node values'
         end if
         print '(a,i0,a,i0)', '      Anderson history ', mixer%nh, '  restarts so far ', mixer%nrestart
+        if (it > 1) print '(a,es9.2,a,es9.2,a)', '      charges and moments: change still to come, estimate ', res%hist_drift(it), &
+          ' (', min(mixer%steps_left, 1.0e30_dp), ' more steps like the last)'
         if (trim(inp%step_limit) == 'norm') then
           print '(a,f8.5)', '      step limit (norm): scale of the Anderson step ', astep
         else
@@ -1017,7 +1026,7 @@ contains
       if (present(iter_hook)) call iter_hook(res)
       ! dV below the tolerance with E_nu held at the top margin is not a fixed point (the result would depend on the margin);
       ! E_nu held at the floor is one, since its target is held there too
-      nbelow = merge(nbelow + 1, 0, dvstop() < inp%tol)
+      nbelow = merge(nbelow + 1, 0, dvstop() < inp%tol .and. res%hist_drift(it) < mix_drift_limit * inp%tol)
       if ((nbelow >= conv_in_row .and. it > 3) .or. it == inp%maxit) then
         if (nbelow >= conv_in_row .and. it > 3) res%converged = (res%nclamp == 0)
         if (.not. want_probe) exit

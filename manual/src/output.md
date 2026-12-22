@@ -150,7 +150,8 @@ band values: they leave out the electron-phonon and the Stoner enhancement.
 
 | Check | Limit | Status when not met |
 |---|---|---|
-| SCF converged (\(dV\)), two iterations in a row | `tolerance` | `FAIL` |
+| SCF converged (\(dV\)); recursion: two iterations in a row | `tolerance` | `FAIL` |
+| charge and moment change still to come, estimate (`tolerance` in [Hamiltonian and SCF](input/hamiltonian.html)) | 100 × `tolerance` (0.001 at \(10^{-5}\)) | `FAIL` |
 | \(E_\nu\) held at the top of its band window, last iteration / whole run | 0 in the last iteration | `FAIL` |
 | \(E_\nu\) at the floor \(D_l = l\), last iteration (printed only when nonzero) | none | `info` |
 | non-causal contour values (\(-\mathrm{Im}\,G \le 0\)), recursion | 0 | `WARN` |
