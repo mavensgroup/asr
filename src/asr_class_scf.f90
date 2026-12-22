@@ -67,7 +67,8 @@ module asr_class_scf
   use asr_edc
   use asr_ed3
   use asr_augblk, only: blk_work_t, blk_work_init, blk_nbmax
-  use asr_chain, only: ed_depth_tol, ed_nchain, ed_nlev, ed_nfall, ed_tail, chain_teams, chain_vec_par, ed_ef_ref
+  use asr_chain, only: ed_depth_tol, ed_nchain, ed_nlev, ed_nfall, ed_tail, chain_teams, chain_vec_par, ed_ef_ref, &
+                       ed_rho_im, ed_lnrho
   !$ use omp_lib, only: omp_get_max_threads, omp_set_num_threads, omp_get_max_active_levels, omp_set_max_active_levels
   use asr_crystal, only: structure_t, ws_radius, in_first_shell, nearest_atom_distance, geo_tol
   use asr_crystal_symmetry, only: symop_t, space_group, is_monomial, orbital_matrix, orbital_groups, reduction_ops
@@ -75,7 +76,8 @@ module asr_class_scf
   use asr_lmto_alloy, only: structure_blocks
   use asr_sublattice
   use asr_contour, only: contour_nodes_closed, contour_nodes_fermi, fermi_npole, fermi_nodes_count, gauss_legendre, &
-                         contour_nodes_fermi_dos, fermi_dos_nodes_count, sommerfeld_t0, thermal_dos_check, thermal_depth_cuts
+                         contour_nodes_fermi_dos, fermi_dos_nodes_count, sommerfeld_t0, thermal_dos_check, thermal_depth_cuts, &
+                         depth_probe
   use asr_mixing, only: anderson_t, anderson_init, anderson_step
   use asr_screening, only: screen_t, screen_structure, screen_matrix, screen_update, screen_project, mode_f, screen_structure_shells
   use asr_epi
@@ -206,6 +208,17 @@ module asr_class_scf
     !> max - min; etot_depth_ok: spread <= energy_depth_tol.  depth_checked: the check ran.
     real(dp) :: etot_depth(3) = 0.0_dp, etot_depth_spread = 0.0_dp
     logical :: etot_depth_ok = .true., depth_checked = .false.
+    !> the chain lengths of these three evaluations (asr_contour::depth_probe), and the largest spread over them of the net charge
+    !> (e per atom) and of the moment (muB per atom) of a component; charge_depth_ok: both <= charge_depth_tol
+    integer :: depth_steps(3) = 0
+    real(dp) :: qnet_depth_spread = 0.0_dp, moment_depth_spread = 0.0_dp
+    logical :: charge_depth_ok = .true.
+    !> resolution of the chains at the lowest Matsubara node, last iteration (fermi_kt > 0): chain_alpha = 2 m ln rho for m =
+    !> recursion steps (asr_chain::chain_lnrho, the smallest over the chains), 4 pi m kT / W_eff inside the band.  The error of G there
+    !> falls as exp(-chain_alpha).  Resolved: >= chain_alpha_min.  Negative: not evaluated.
+    real(dp) :: chain_alpha = -1.0_dp
+    !> window rule (chain_tol > 0), last iteration: chains that reached recursion_steps without meeting chain_tol, and all chains
+    integer(i8) :: nchain_cap = 0, nchain = 0
     !> range check: atom_nn = largest distance from an atom site to its nearest atom site (alat, asr_crystal::nearest_atom_distance);
     !> range_ok = the kept S^alpha range (cluster_radius) reaches it
     real(dp) :: atom_nn = 0.0_dp
@@ -242,9 +255,16 @@ module asr_class_scf
   integer, parameter :: nvert = 8
   integer, parameter :: lorb9(9) = [0, 1, 1, 1, 2, 2, 2, 2, 2]
   real(dp), parameter, public :: wbelow_tol = 1.0e-3_dp     !! electrons per site
-  !> energy depth check: the spread of E_total over the chain depths m, m-4, m-8 counts as resolved below this (Ry/site).
+  !> energy depth check: the spread of E_total over the chain depths m, m-4, m-8 (asr_contour::depth_probe) counts as resolved below this (Ry/site).
   !> 0.25 mRy/site is the accuracy the manual asks for energy differences (theory/recursion).
   real(dp), parameter, public :: energy_depth_tol = 2.5e-4_dp
+  !> the same for the net charge (e) and the moment (muB) of a component
+  real(dp), parameter, public :: charge_depth_tol = 1.0e-3_dp
+  !> resolution of the chains at the lowest Matsubara node (chain_alpha): the rule of the manual (theory/recursion)
+  real(dp), parameter, public :: chain_alpha_min = 4.5_dp
+  !> the SCF is converged after this many iterations in a row below the tolerance: near a noise floor of the chains one
+  !> iteration can fall below it by chance
+  integer, parameter, public :: conv_in_row = 2
 
   type :: class_op_t
     type(augcls_op) :: op
@@ -342,7 +362,8 @@ contains
     real(dp), allocatable :: enu_pre(:, :, :), enu_post(:, :, :), hubv_pre(:, :), hubv_post(:, :), ucur_pre(:), ucur_post(:)
     real(dp), allocatable :: mom_post(:, :, :, :), qch_post(:, :, :), dosef_post(:, :, :), dsm_post(:, :, :, :)
     real(dp) :: ef_post, eprobe(2)
-    integer :: iprobe, nlev_full, nclamp_post, nfloor_post
+    integer :: iprobe, nlev_full, nclamp_post, nfloor_post, nbelow
+    real(dp), allocatable :: qprobe(:, :), mprobe(:, :)       ! depth check: net charge and moment per component and depth
     logical :: probing, want_probe
 
     ed3 = trim(inp%route) == 'ed3'
@@ -599,6 +620,7 @@ contains
     ! cut by 4 and 8 steps (E_F search, densities and energy; no mixing).  The loop runs size(eprobe) passes beyond maxit for them.
     prog_tag = ''
     probing = .false.; iprobe = 0; nlev_full = nlev; nclamp_post = 0; nfloor_post = 0; ef_post = 0.0_dp; eprobe = 0.0_dp
+    nbelow = 0; allocate (qprobe(ncomp, 0:size(eprobe)), mprobe(ncomp, 0:size(eprobe))); qprobe = 0.0_dp; mprobe = 0.0_dp
     want_probe = inp%fermi_kt > 0.0_dp .and. inp%energy_depth_check .and. inp%ef_scan == 0
     do it = 1, inp%maxit + size(eprobe)
       if (it > inp%maxit .and. .not. probing) exit
@@ -697,6 +719,7 @@ contains
         ef = ef + e
       end do
       write (prog_tag, '(a,i0)') 'iteration ', it
+      if (.not. probing) call resolution_check(it == 1)
       if (abs(nn - nelec) >= max(2.0e-4_dp, 1.0e-3_dp * dvc) .and. vb) print '(a,i0,a,es10.3)', '    warning: E_F search not converged after ', nfe, &
         ' passes: N - N_elec =', nn - nelec
       efmode = 0; efshift = 0.0_dp
@@ -862,9 +885,9 @@ contains
       end if
       call timer_stop(res%timer, tb_density)
       if (probing) then                    ! energy depth check: this pass only evaluates E_total at a cut depth
-        eprobe(iprobe) = etot
+        eprobe(iprobe) = etot; qprobe(:, iprobe) = cr(:)%qnet; mprobe(:, iprobe) = cr(:)%moment
         if (iprobe == size(eprobe)) exit
-        iprobe = iprobe + 1; nlev = max(8, nlev_full - thermal_depth_cuts(iprobe + 1))
+        iprobe = iprobe + 1; nlev = depth_probe(nlev_full, iprobe + 1)
         call restore_pre()
         cycle
       end if
@@ -950,7 +973,7 @@ contains
       res%dosef = dosef(:, 1:nsp, :); res%qcell = qcell
       res%mix_nrestart = mixer%nrestart; res%mix_nh = mixer%nh
       res%depth_mean = 0.0_dp; if (ed_nchain > 0) res%depth_mean = real(ed_nlev, dp) / real(ed_nchain, dp)
-      res%nfall = int(ed_nfall)
+      res%nfall = int(ed_nfall); res%nchain = int(ed_nchain, i8); res%nchain_cap = int(ed3_ncap, i8)
       if (vb) then
         print '(a,i3,a,es10.3,a,f10.6,a,*(f8.4))', 'it', it, '  dV=', dv, '  EF=', ef, '  qnet=', cr(:)%qnet
         if (nsp == 2) print '(a,*(f8.4))', '                                      m   =', cr(:)%moment
@@ -994,8 +1017,9 @@ contains
       if (present(iter_hook)) call iter_hook(res)
       ! dV below the tolerance with E_nu held at the top margin is not a fixed point (the result would depend on the margin);
       ! E_nu held at the floor is one, since its target is held there too
-      if ((dvstop() < inp%tol .and. it > 3) .or. it == inp%maxit) then
-        if (dvstop() < inp%tol .and. it > 3) res%converged = (res%nclamp == 0)
+      nbelow = merge(nbelow + 1, 0, dvstop() < inp%tol)
+      if ((nbelow >= conv_in_row .and. it > 3) .or. it == inp%maxit) then
+        if (nbelow >= conv_in_row .and. it > 3) res%converged = (res%nclamp == 0)
         if (.not. want_probe) exit
         ! energy depth check: keep the state after this iteration, go back to its input potential for the probe passes
         cr_post = cr; enu_post = enu; mom_post = mom; qch_post = qch; dosef_post = dosef; ef_post = ef
@@ -1003,7 +1027,8 @@ contains
         if (allocated(hubv)) hubv_post = hubv
         if (allocated(ucur)) ucur_post = ucur
         nclamp_post = res%nclamp; nfloor_post = res%nfloor
-        probing = .true.; iprobe = 1; nlev_full = nlev; nlev = max(8, nlev_full - thermal_depth_cuts(2))
+        probing = .true.; iprobe = 1; nlev_full = nlev; nlev = depth_probe(nlev_full, 2)
+        qprobe(:, 0) = cr(:)%qnet; mprobe(:, 0) = cr(:)%moment
         call restore_pre()
       end if
     end do
@@ -1018,11 +1043,22 @@ contains
       res%etot_depth = [res%etot, eprobe]
       res%etot_depth_spread = maxval(res%etot_depth) - minval(res%etot_depth)
       res%etot_depth_ok = res%etot_depth_spread <= energy_depth_tol
-      if (vb) print '(a,3f18.8,a,es9.2,a)', '  E_total with the chains at depths m, m-4, m-8:', res%etot_depth, ';  spread', &
-        res%etot_depth_spread, ' Ry/site'
+      res%depth_steps = [(depth_probe(nlev, i), i=1, 3)]
+      res%qnet_depth_spread = maxval(maxval(qprobe, 2) - minval(qprobe, 2))
+      res%moment_depth_spread = maxval(maxval(mprobe, 2) - minval(mprobe, 2))
+      res%charge_depth_ok = max(res%qnet_depth_spread, res%moment_depth_spread) <= charge_depth_tol
+      if (vb) print '(a,2(i0,a),i0,a,3f18.8,a,es9.2,a)', '  E_total with the chains at depths ', res%depth_steps(1), ', ', &
+        res%depth_steps(2), ', ', res%depth_steps(3), ':', res%etot_depth, ';  spread', res%etot_depth_spread, ' Ry/site'
+      if (vb) print '(a,es9.2,a,es9.2,a)', '  largest spread of a component over these depths: net charge', res%qnet_depth_spread, &
+        ' e, moment', res%moment_depth_spread, ' muB'
+      if (vb .and. .not. res%charge_depth_ok) print '(a)', '  WARNING: a net charge or moment depends on the chain depth by more '// &
+        'than 0.001: raise recursion_steps or fermi_kt (manual, theory/recursion)'
       if (vb .and. .not. res%etot_depth_ok) print '(a)', '  WARNING: E_total depends on the chain depth by more than 0.25 mRy/site: '// &
         'raise recursion_steps or fermi_kt (manual, theory/recursion)'
     end if
+    if (res%nchain_cap > 0) print '(a,i0,a,i0,a)', trim(merge('  note:   ', '  WARNING:', res%depth_checked .and. &
+      res%charge_depth_ok .and. res%etot_depth_ok)) // ' ', res%nchain_cap, ' of ', res%nchain, &
+      ' chains reached recursion_steps without meeting chain_tol (last iteration)'
     if (res%nclamp > 0) print '(a,i0,a)', '  WARNING: E_nu held at the top of its band window in the last iteration (', res%nclamp, &
       ' channels): not a fixed point, the result depends on the window margin'
     if (res%nfloor > 0) print '(a,i0,a)', '  note: E_nu held at the floor of its band window, D_l = l (', res%nfloor, &
@@ -1056,7 +1092,7 @@ contains
         integer :: nlev0, ic
         nlev0 = nlev
         do ic = 1, size(thermal_depth_cuts)
-          nlev = max(8, nlev0 - thermal_depth_cuts(ic))
+          nlev = depth_probe(nlev0, ic)
           call dos_thermal(res%ef, dts(ic))
         end do
         nlev = nlev0
@@ -1065,7 +1101,8 @@ contains
       res%etot_t0 = sommerfeld_t0(res%etot, inp%fermi_kt, res%dos_thermal)
       if (vb) print '(a,f9.4,a,f18.8,a)', '  thermal DOS D_T(E_F) =', res%dos_thermal, ' /site/Ry;  E_tot at T = 0 (Sommerfeld) =', &
         res%etot_t0, ' Ry/site'
-      if (vb) print '(a,f9.4,a,es9.2,a)', '  thermal DOS spread over depths m, m-4, m-8 =', res%dos_thermal_spread, &
+      if (vb) print '(a,2(i0,a),i0,a,f9.4,a,es9.2,a)', '  thermal DOS spread over depths ', depth_probe(nlev, 1), ', ', &
+        depth_probe(nlev, 2), ', ', depth_probe(nlev, 3), ' =', res%dos_thermal_spread, &
         ' /site/Ry;  uncertainty of E_0 =', res%etot_t0_err, ' Ry/site'
       if (vb .and. .not. res%t0_ok) print '(a)', '  WARNING: D_T depends on the depth: the Matsubara points are not resolved; '// &
         'E_tot at T = 0 is unreliable (raise fermi_kt or the recursion steps; manual, theory/recursion)'
@@ -1214,6 +1251,34 @@ contains
 
     !> occupied moments mo(component, spin, k, l) on the contour to efv, the DOS at E_F (node nq + 1), the channel charges qc
     !> (edc: M0; ed3: q0 + p^gamma q2, dosv is their DOS) and with ed3 the DOS dm(component, spin, k, l) of each q_k
+    !> Resolution of the chains at the lowest Matsubara node mu + i pi kT, from the contour pass at the E_F just found (not from
+    !> the first pass of a run, whose E_F is a guess): res%chain_alpha = 2 m ln rho.  say: print, and warn below chain_alpha_min.
+    !> The error of G there falls as exp(-chain_alpha).  Short chains see too narrow a spectrum: the value is then an upper bound.
+    subroutine resolution_check(say)
+      logical, intent(in) :: say
+      complex(dp), allocatable :: lr(:)
+      real(dp) :: lmin, ktn
+      res%chain_alpha = -1.0_dp
+      if (inp%fermi_kt <= 0.0_dp) return
+      allocate (lr(par_size())); lr = (0.0_dp, 0.0_dp); lr(par_rank() + 1) = cmplx(min(ed_lnrho, 1.0e30_dp), 0.0_dp, dp)
+      if (par_size() > 1) call par_sum_z(lr, size(lr))
+      lmin = minval(real(lr))
+      if (lmin >= 1.0e30_dp .or. lmin <= 0.0_dp) return      ! no chain with a tail (exact reference, chains of one step)
+      res%chain_alpha = 2.0_dp * real(nlev, dp) * lmin
+      if (.not. say) return
+      if (vb) print '(a,f8.2,a,f5.1,a)', '  chain resolution at the lowest Matsubara node: 2 m ln(rho) =', res%chain_alpha, &
+        '  (resolved from', chain_alpha_min, ')'
+      if (res%chain_alpha < chain_alpha_min) then
+        print '(a,i0,a,f7.2,a)', '  WARNING: the chains do not resolve the lowest Matsubara node: ', nlev, &
+          ' steps at fermi_kt =', 1.0e3_dp * inp%fermi_kt, ' mRy.  Charges, moments and energies then depend on the tail.'
+        print '(a,i0,a)', '           Needed: about ', ceiling(0.5_dp * chain_alpha_min / lmin), &
+          ' steps at this fermi_kt (manual, theory/recursion)'
+        ktn = inp%fermi_kt * chain_alpha_min / res%chain_alpha       ! above about 10 mRy the T^4 error of E_0 is too large (manual)
+        if (ktn <= 0.010_dp) print '(a,f6.2,a)', '           or, for energies, fermi_kt = ', 1.0e3_dp * ktn, ' mRy at these steps'
+      end if
+      flush (output_unit)
+    end subroutine resolution_check
+
     subroutine ed_moments(efv, mo, dosv, qc, dm, tbk)
       real(dp), intent(in) :: efv
       integer, intent(in), optional :: tbk           !! timer bucket of the chains (default tb_chains)
@@ -1225,10 +1290,12 @@ contains
       integer :: j, o, gg, kk, ll, nq, pp_
       ed_ef_ref = efv                              ! 'gap' tail: the gap is looked for at this E_F (asr_chain)
       call contour(efv, zq, wq, nq)
+      ed_lnrho = huge(1.0_dp); ed_rho_im = pi * max(inp%fermi_kt, 0.0_dp)   ! resolution at the lowest Matsubara node
       allocate (gz(nq + 1, nomax, ncomp, nsp))
       mo = 0.0_dp; dosv = 0.0_dp; dm = 0.0_dp
       if (.not. ed3) then
         call chain_greens(zq, gz, tbk=tbk)
+        ed_rho_im = 0.0_dp
         npsd = 0; nnode = 0
         do gg = 1, nsp
           do pp_ = 1, ncomp
@@ -1258,6 +1325,7 @@ contains
       allocate (gb(nq + 1, nomax, ncomp, nsp, 0:3))
       call chain_dump_open(efv)
       call chain_greens(zq, gz, gb, tbk=tbk, wq=wq(1:nq), efv=efv)
+      ed_rho_im = 0.0_dp
       call chain_dump_close()
       call node_dump(efv, zq, wq, nq, gb)
       call crystal_dump(efv, zq, wq, nq)
@@ -2105,7 +2173,7 @@ contains
           pt = epi_path(par(mp%spc(1, kp), gg), par(mp%spc(c, kp), gg), xl(il))
           ml = mp
           if (ed3) then
-            call epi3_setup(ml, par(:, gg), pt, e3l)
+            call epi3_setup(ml, par(:, gg), pt, e3l, kap=kp)
           else
             call epi_setup(ml, par(:, gg), pt, edl)
           end if

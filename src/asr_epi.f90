@@ -82,7 +82,7 @@ module asr_epi
   use asr_symmetry, only: cubic_site_perms, class_ops
   use asr_crystal_symmetry, only: is_monomial
   use asr_lapack, only: dsyev
-  use asr_ed3, only: ed3_t, ed3_work_t
+  use asr_ed3, only: ed3_t, ed3_work_t, ed3_metric
   implicit none
   private
   public :: epi_par_t, epi_path_t, epi_work_t, epi_pair_t, epi_table_t
@@ -234,14 +234,20 @@ contains
 
   !> Route ed3: operator parameters of `mdl` and the coefficients ed of asr_ed3 for species 1 .. ns (par) and site 0 on the path
   !> point pt (species ns + 1, the central species): the scaling T_R = (D_c / D_s)^1/2 with the Delta of the path point, as
-  !> asr_ed3::ed3_setup builds it from potential parameters.
-  subroutine epi3_setup(mdl, par, pt, ed)
+  !> asr_ed3::ed3_setup builds it from potential parameters.  That is ed3_metric = 'central'.  With 'sublattice' or 'gamma' and
+  !> kap (the sublattice of site 0) given, every site carries the scale dt of its sublattice instead: the concentration mean of
+  !> Delta^alpha or Delta^gamma = Delta^alpha / (1 + o c)^2 over the species of its class.  The path site has the scale of
+  !> sublattice kap, the same at every path point.  The blocks X0, X1, X2 do not depend on the scale (T cancels between the start
+  !> vectors and K'^-1), only the convergence of the chains does; epi3_integrand is unchanged.
+  subroutine epi3_setup(mdl, par, pt, ed, kap)
     type(class_alloy_t), intent(inout) :: mdl
     type(epi_par_t), intent(in) :: par(:)
     type(epi_path_t), intent(in) :: pt
     type(ed3_t), intent(out) :: ed
+    integer, intent(in), optional :: kap             !! class of mdl that lists the species of site 0's sublattice
     real(dp) :: dc, ds
-    integer :: ns, s, i
+    integer :: ns, s, i, k, cls(size(par))
+    logical :: scaled
     ns = size(par)
     if (mdl%nsp /= ns + 1) error stop 'epi3_setup: mdl%nsp must be the number of species + 1'
     ed%ns = ns + 1; ed%central = ns + 1
@@ -261,10 +267,48 @@ contains
       ed%g(i, ns + 1) = pt%c(i)
       mdl%c(i, :) = ed%g(i, :); mdl%d(i, :) = pt%d(i)
     end do
+    scaled = .false.; if (present(kap)) scaled = trim(ed3_metric) /= 'central'
+    if (.not. scaled) return
+    ! the first class that lists a species is its sublattice (the class of the partner site repeats the list of its sublattice).
+    ! All species of a site then share one scale, and the scale drops out for every rank.  A species listed by two sublattices
+    ! keeps the scale of the first one: that is exact only without rank truncation (class_scf gives every sublattice its own species)
+    cls = 0
+    do k = 1, mdl%ncls
+      do i = 1, mdl%nsc(k)
+        s = mdl%spc(i, k)
+        if (cls(s) == 0) cls(s) = k
+      end do
+    end do
+    allocate (ed%dt(9, ns + 1))
+    do s = 1, ns
+      if (cls(s) == 0) error stop 'epi3_setup: a species belongs to no class'
+      ed%dt(:, s) = class_scale(cls(s))
+    end do
+    ed%dt(:, ns + 1) = class_scale(kap)
+    do s = 1, ns
+      ed%g(:, s) = ed%dt(:, s) / ed%del(:, s) * par(s)%c
+    end do
+    ed%g(:, ns + 1) = ed%dt(:, ns + 1) / ed%del(:, ns + 1) * pt%c
+    mdl%c = ed%g; mdl%d = sqrt(ed%dt)
+  contains
+    pure function class_scale(k) result(sc)
+      integer, intent(in) :: k
+      real(dp) :: sc(9)
+      integer :: j, t
+      sc = 0.0_dp
+      do j = 1, mdl%nsc(k)
+        t = mdl%spc(j, k)
+        if (trim(ed3_metric) == 'gamma') then
+          sc = sc + mdl%conc(j, k) * (par(t)%d / (1.0_dp + par(t)%o * par(t)%c))**2
+        else
+          sc = sc + mdl%conc(j, k) * par(t)%d**2
+        end if
+      end do
+    end function class_scale
   end subroutine epi3_setup
 
   !> Route ed3: start vectors of one symmetry-adapted combination v9 of orbital character l (an orbital index 1..9) on the start
-  !> node: |u>, |v> = h'|u>, |a> = |u> + o_c |v> (as asr_ed3::ed3_start for one orbital).  op carries epi3_setup's parameters,
+  !> node: |v> = h'|u> / t, |a> = t |u> + o_c |v>, t = (dt / D)^1/2 on site 0 (as asr_ed3::ed3_start; t = 1 for 'central').  op carries epi3_setup's parameters,
   !> the frozen sites and the characters of v9.
   subroutine epi3_start(op, wk, ed, v9, l)
     type(augcls_op), intent(in) :: op
@@ -272,10 +316,17 @@ contains
     type(ed3_t), intent(in) :: ed
     real(dp), intent(in) :: v9(9)
     integer, intent(in) :: l
+    real(dp) :: t
     wk%s0 = (0.0_dp, 0.0_dp); wk%s0(1:9) = cmplx(v9, 0.0_dp, dp)
     call augcls_hp_c(op, wk%s0, wk%vv)
     if (ed_project) call augcls_project_c(op, wk%vv)
-    wk%av = wk%s0 + ed%o(l, ed%central) * wk%vv
+    if (allocated(ed%dt)) then
+      t = sqrt(ed%dt(l, ed%central) / ed%del(l, ed%central))
+      wk%vv = wk%vv / t
+      wk%av = t * wk%s0 + ed%o(l, ed%central) * wk%vv
+    else
+      wk%av = wk%s0 + ed%o(l, ed%central) * wk%vv
+    end if
     wk%nv = sqrt(real(sum(wk%vv * wk%vv), dp)); wk%na = sqrt(real(sum(wk%av * wk%av), dp))
     if (wk%nv < 1.0e-14_dp .or. wk%na < 1.0e-14_dp) error stop 'epi3_start: zero start vector'
   end subroutine epi3_start

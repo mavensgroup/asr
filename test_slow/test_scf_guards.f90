@@ -4,13 +4,13 @@
 program test_scf_guards
   use asr_kinds, only: dp
   use asr_driver, only: run_input_t, read_run_input, class_species
-  use asr_class_scf, only: class_scf, class_scf_result_t, wbelow_tol
+  use asr_class_scf, only: class_scf, class_scf_result_t, wbelow_tol, chain_alpha_min, energy_depth_tol
   use asr_potpar, only: enu_window_margin
   use asr_testing
   use asr_runstats, only: tb_chains
   implicit none
   type(run_input_t) :: inp
-  type(class_scf_result_t) :: r0, r1, r2, r3
+  type(class_scf_result_t) :: r0, r1, r2, r3, r4
   character(len=:), allocatable :: msg
   integer :: u
   character(len=*), parameter :: f = 'build/test_scf_guards_tmp.toml'
@@ -47,6 +47,19 @@ program test_scf_guards
              'timer buckets lie inside the total wall time')
   call check(r0%timer%work(tb_chains) > 0 .and. all(r0%hist_npass(1:r0%iter) >= 1), 'chains counted, E_F passes recorded')
   call check(all(r0%dosef >= 0.0_dp) .and. sum(r0%dosef) > 0.0_dp, 'DOS at E_F recorded and positive')
+
+  ! resolution and depth checks: 8 steps at kT 1 mRy resolve nothing; the three depths of the check differ (8 steps: 8, 12, 16)
+  print '(a,f8.4,a,3i4,a,2es10.2)', '    chain resolution ', r0%chain_alpha, '  depths ', r0%depth_steps, '  spread of E and charge ', &
+    r0%etot_depth_spread, r0%qnet_depth_spread
+  call check(r0%chain_alpha > 0.0_dp .and. r0%chain_alpha < 0.1_dp * chain_alpha_min, 'short chains: the lowest Matsubara node is not resolved')
+  call check(r0%depth_checked .and. all(r0%depth_steps == [8, 12, 16]), 'depth check of 8 steps: 8, 12 and 16 steps')
+  call check(r0%etot_depth_spread > energy_depth_tol .and. .not. r0%etot_depth_ok, 'depth check of 8 steps finds the unresolved energy')
+  ! one iteration below the tolerance is not convergence: a tolerance that only the last iteration meets
+  call check(r0%hist_dv(4) < minval(r0%hist_dv(1:3)), 'test premise: dV is smallest at iteration 4')
+  inp%ci%maxit = 4; inp%ci%tol = 0.5_dp * (r0%hist_dv(4) + minval(r0%hist_dv(1:3)))
+  call class_scf(inp%ci, r4)
+  call check(r4%iter == 4 .and. r4%dv < inp%ci%tol .and. .not. r4%converged, 'one iteration below the tolerance: not reported as converged')
+  inp%ci%maxit = 5; inp%ci%tol = 1.0e3_dp
 
   ! (1) the margin is inert while the clamp does not fire: a looser margin (silent a fortiori) gives the same bits
   enu_window_margin = 0.01_dp

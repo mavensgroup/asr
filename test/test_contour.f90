@@ -159,6 +159,7 @@ contains
   subroutine depth_check()
     real(dp) :: dt, sp, de, kt
     logical :: ok
+    integer :: i
     kt = 0.008_dp
     call thermal_dos_check([30.0_dp, 30.6_dp, 29.9_dp], kt, dt, sp, de, ok)
     call check_close(dt, 30.0_dp, 1.0e-14_dp, 'depth check: D_T is the full-depth value')
@@ -171,6 +172,10 @@ contains
     call check(.not. ok, 'depth check: unresolved D_T (Pd, kT 1 mRy) is not reliable')
     call thermal_dos_check([16.6_dp, -3.4_dp, 15.4_dp], kt, dt, sp, de, ok)
     call check(.not. ok, 'depth check: a negative D_T at any depth is not reliable')
+    call check(all([(depth_probe(48, i), i=1, 3)] == [48, 44, 40]), 'depth probes of 48 steps: 48, 44, 40')
+    call check(all([(depth_probe(16, i), i=1, 3)] == [16, 12, 8]), 'depth probes of 16 steps: 16, 12, 8')
+    call check(all([(depth_probe(8, i), i=1, 3)] == [8, 12, 16]), 'depth probes of 8 steps: three different lengths')
+    call check(all([(depth_probe(4, i), i=1, 3)] == [4, 8, 12]), 'depth probes of 4 steps: three different lengths')
   end subroutine depth_check
 
   elemental complex(dp) function semi(zz)

@@ -278,6 +278,14 @@ module asr_report
     !> recursion, energy depth check ([asr] depth_check): E_tot at the input potential of the last iteration with the chains at
     !> full depth and cut by 4 and 8 steps; spread = max - min; ok = spread <= asr_class_scf::energy_depth_tol
     logical :: depth_checked = .false., etot_depth_ok = .true.
+    !> chain lengths of these evaluations, largest spread of a net charge (e) and of a moment (muB) over them, and their check
+    integer :: depth_steps(3) = 0
+    real(dp) :: qnet_depth_spread = 0.0_dp, moment_depth_spread = 0.0_dp
+    logical :: charge_depth_ok = .true.
+    !> resolution of the chains at the lowest Matsubara node, 2 m ln rho (asr_class_scf; negative: not evaluated), and the chains
+    !> that reached recursion_steps without meeting chain_tol, of all chains of the last iteration
+    real(dp) :: chain_alpha = -1.0_dp
+    integer(i8) :: nchain_cap = 0, nchain = 0
     real(dp) :: etot_depth(3) = 0.0_dp, etot_depth_spread = 0.0_dp
     real(dp) :: eterm(n_et) = 0.0_dp
     real(dp), allocatable :: ecomp(:, :)        !! (n_et, ncomp)
@@ -966,11 +974,11 @@ contains
       call wline(u, ' Fermi smearing kT ' // trim(ftoa(r%fermi_kt * 1000.0_dp, 3)) // ' mRy; thermal DOS D_T(E_F) ' // &
                  trim(ftoa(r%dos_thermal, 4)) // ' states/site/Ry')
       call wline(u, ' (Sommerfeld correction, error O(T^4))')
-      call wline(u, ' D_T spread over the depths m, m-4, m-8: ' // trim(ftoa(r%dos_thermal_spread, 4)) // ' states/site/Ry')
+      call wline(u, ' D_T spread over three chain depths, 4 steps apart: ' // trim(ftoa(r%dos_thermal_spread, 4)) // ' states/site/Ry')
       call wline(u, ' depth uncertainty of the Sommerfeld term: ' // trim(esf(r%etot_t0_err, 2)) // ' Ry/site')
       if (.not. r%t0_ok) call wline(u, ' E_tot at T = 0 is unreliable: D_T depends on the depth (raise fermi_kt or the steps)')
       if (r%depth_checked) then
-        call wline(u, ' E_tot with the chains at depths m, m-4, m-8 (input potential of the last iteration):')
+        call wline(u, ' E_tot with the chains at depths ' // depth_text(r) // ' (input potential of the last iteration):')
         call wline(u, '  ' // trim(ftoa(r%etot_depth(1), 8)) // '  ' // trim(ftoa(r%etot_depth(2), 8)) // '  ' // &
                    trim(ftoa(r%etot_depth(3), 8)) // ';  spread ' // trim(esf(r%etot_depth_spread, 2)) // ' Ry/site')
         if (.not. r%etot_depth_ok) call wline(u, ' E_tot depends on the chain depth (> 0.25 mRy/site): '// &
@@ -1193,7 +1201,19 @@ contains
       end if
       if (r%depth_checked) then
         if (r%etot_depth_ok) then; st = 'OK'; else; st = 'WARN'; end if
-        call wcheck(u, 'E_tot spread over depths m, m-4, m-8', trim(esf(r%etot_depth_spread, 1)) // ' Ry', '2.5E-04 Ry', st)
+        call wcheck(u, 'E_tot spread over depths ' // depth_text(r), trim(esf(r%etot_depth_spread, 1)) // ' Ry', '2.5E-04 Ry', st)
+        if (r%charge_depth_ok) then; st = 'OK'; else; st = 'WARN'; end if
+        call wcheck(u, 'net charge / moment spread over these depths', trim(esf(r%qnet_depth_spread, 1)) // ' / ' // &
+                    trim(esf(r%moment_depth_spread, 1)), '1.0E-03', st)
+      end if
+      if (r%chain_alpha >= 0.0_dp) then
+        if (r%chain_alpha >= 4.5_dp) then; st = 'OK'; else; st = 'WARN'; end if
+        call wcheck(u, 'chain resolution at mu + i pi kT', trim(ftoa(r%chain_alpha, 2)), '>= 4.5', st)
+      end if
+      if (r%nchain_cap > 0) then
+        if (cap_harmless(r)) then; st = 'OK'; else; st = 'WARN'; end if
+        call wcheck(u, 'chains at recursion_steps above chain_tol', trim(itoa(int(r%nchain_cap))) // ' of ' // &
+                    trim(itoa(int(r%nchain))), '0 or resolved', st)
       end if
       call wcheck(u, 'recursion depth used, mean', trim(ftoa(r%depth_mean, 2)) // ' of ' // trim(itoa(r%nrec)), '-', 'info')
       call wcheck(u, 'bp tail fallbacks, last iteration', trim(itoa(r%nfall)), '-', 'info')
@@ -1202,6 +1222,19 @@ contains
     end if
   end subroutine rep_checks
 
+
+  !> the chain lengths of the depth check as text
+  function depth_text(r) result(t)
+    type(rep_run_t), intent(in) :: r
+    character(len=:), allocatable :: t
+    t = trim(itoa(r%depth_steps(1))) // ', ' // trim(itoa(r%depth_steps(2))) // ', ' // trim(itoa(r%depth_steps(3)))
+  end function depth_text
+
+  !> chains that reached recursion_steps do no harm when the depth check ran and found energy, charges and moments resolved
+  pure logical function cap_harmless(r)
+    type(rep_run_t), intent(in) :: r
+    cap_harmless = r%depth_checked .and. r%etot_depth_ok .and. r%charge_depth_ok
+  end function cap_harmless
 
   subroutine wcheck(u, name, val, lim, st)
     integer, intent(in) :: u
@@ -1522,7 +1555,12 @@ contains
         r%etot_depth(2), ', ', r%etot_depth(3), '],'
       write (u, '(a,es24.16,a)') '  "total_energy_depth_spread_ry_per_site": ', r%etot_depth_spread, ','
       write (u, '(a,a,a)') '  "total_energy_depth_resolved": ', trim(merge('true ', 'false', r%etot_depth_ok)), ','
+      write (u, '(a,i0,a,i0,a,i0,a)') '  "depth_check_steps": [', r%depth_steps(1), ', ', r%depth_steps(2), ', ', r%depth_steps(3), '],'
+      write (u, '(a,es24.16,a)') '  "net_charge_depth_spread_e": ', r%qnet_depth_spread, ','
+      write (u, '(a,es24.16,a)') '  "moment_depth_spread_mub": ', r%moment_depth_spread, ','
     end if
+    if (r%chain_alpha >= 0.0_dp) write (u, '(a,es24.16,a)') '  "chain_resolution_alpha": ', r%chain_alpha, ','
+    if (r%nchain_cap > 0) write (u, '(a,i0,a)') '  "chains_at_recursion_steps": ', r%nchain_cap, ','
 
     write (u, '(a)') '  "energy_terms_ry_per_site": {'
     do k = 1, nkey
@@ -1817,6 +1855,12 @@ contains
       'atom-atom bond: some atom hops only to empty spheres within the kept range (raise cluster_radius)')
     if (r%thermal_on .and. .not. r%t0_ok) call add('[health checks] thermal DOS depends on the recursion depth: E_tot at T = 0 '// &
                                                    'is unreliable (raise fermi_kt or the steps)')
+    if (r%chain_alpha >= 0.0_dp .and. r%chain_alpha < 4.5_dp) call add('[health checks] chains do not resolve the lowest '// &
+      'Matsubara node: 2 m ln(rho) = ' // trim(ftoa(r%chain_alpha, 2)) // ' < 4.5 (raise the steps or fermi_kt)')
+    if (r%depth_checked .and. .not. r%charge_depth_ok) &
+      call add('[health checks] a net charge or moment depends on the chain depth by more than 1.0E-03')
+    if (r%nchain_cap > 0 .and. .not. cap_harmless(r)) call add('[health checks] ' // trim(itoa(int(r%nchain_cap))) // ' of ' // &
+      trim(itoa(int(r%nchain))) // ' chains reached recursion_steps without meeting chain_tol')
     if (trim(r%method) == 'kspace' .and. abs(r%eband - r%sumev) > 1.0e-5_dp) &
       call add('[health checks] band energy from the moments differs from the eigenvalue sum')
     allocate (w(n))

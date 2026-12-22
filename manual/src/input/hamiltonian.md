@@ -91,7 +91,7 @@ The resolved input in `asr.out` lists `hubbard_u`, `hubbard_j` and `hubbard_l` f
 | `relativistic` | `true` | Scalar-relativistic radial solver; `false` is the non-relativistic limit |
 | `zeta0` | `0.1` (`0.4` for `kspace`) | Initial spin polarisation (seed) |
 | `mixing` | `0.3` | Anderson mixing parameter |
-| `tolerance` | `1e-5` (`1e-6` for `kspace`) | Convergence of the potential, Ry |
+| `tolerance` | `1e-5` (`1e-6` for `kspace`) | Convergence of the potential, Ry. With `asr` two iterations in a row must lie below it |
 | `max_iterations` | `60` (`100` for `kspace`) | Iteration limit |
 | `mix_metric` | `"radial"` | Weight of each entry in the Anderson metric. `"radial"` weights a mesh point by \((r/(1+r))^2\) and each \(E_\nu\) by 1. `"valence"` weights an entry by the valence charge it acts on: a mesh point by the valence density times the volume element, an \(E_\nu\) by the charge of its channel, a +U shift by the charge of its shell. Optional, not a tested default |
 | `step_limit` | `"point"` | Limit on one mixing step. `"point"` holds each mesh point to 0.15 Ry. `"norm"` scales the whole step so that the largest weighted RMS step of a sphere is 0.15 Ry. From free atoms `"norm"` can overshoot, because large residuals in regions of small weight take the full step. Optional |

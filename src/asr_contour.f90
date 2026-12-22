@@ -10,11 +10,12 @@ module asr_contour
   implicit none
   private
   public :: contour_nodes, contour_nodes_closed, contour_moment, contour_nodes_fermi, fermi_npole, fermi_nodes_count, gauss_legendre, &
-            contour_nodes_fermi_dos, fermi_dos_nodes_count, sommerfeld_t0, thermal_dos_check, thermal_depth_cuts, thermal_dos_rtol
+            contour_nodes_fermi_dos, fermi_dos_nodes_count, sommerfeld_t0, thermal_dos_check, thermal_depth_cuts, thermal_dos_rtol, &
+            depth_probe
 
   !> Depth check of the thermal DOS: D_T is evaluated with the chains cut by these numbers of steps (0 = full depth).  At small
   !> 4 pi m kT / W the Matsubara points are not resolved, and D_T then swings with the depth (by far more than D).  The span
-  !> 0..8 covers half a period of the swing seen at 48 to 72 steps.
+  !> 0..8 covers half a period of the swing seen at 48 to 72 steps.  Chains shorter than 16 steps are lengthened instead (depth_probe).
   integer, parameter :: thermal_depth_cuts(3) = [0, 4, 8]
   !> E_0 counts as reliable when D_T of all depths is positive and their spread is below this fraction of D_T (full depth)
   real(dp), parameter :: thermal_dos_rtol = 0.05_dp
@@ -173,6 +174,14 @@ contains
     real(dp), intent(in) :: e_t, kt, dos_t
     e0 = e_t - pi**2 / 6.0_dp * kt**2 * dos_t
   end function sommerfeld_t0
+
+  !> Chain length of probe i = 1..3 of the depth checks for chains of m steps: m, m - 4, m - 8, or m, m + 4, m + 8 when m < 16.  The
+  !> three always differ.  (A floor of 8 steps on m - 8 compared 8 with 8 at m = 8, and the check passed without a test.)
+  pure integer function depth_probe(m, i) result(n)
+    integer, intent(in) :: m, i
+    n = m - thermal_depth_cuts(i)
+    if (m < 2 * maxval(thermal_depth_cuts)) n = m + thermal_depth_cuts(i)
+  end function depth_probe
 
   !> Reliability of E_0 from D_T at the depths thermal_depth_cuts (dts(1) at full depth): dt = dts(1), spread = max - min,
   !> de0 = (pi^2/6) (kT)^2 spread (the depth uncertainty of E_0), ok = all D_T > 0 and spread <= thermal_dos_rtol dt.

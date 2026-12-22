@@ -87,7 +87,7 @@ E_0 = E_{tot} - \frac{\pi^2}{6}(kT)^2 D_T(E_F) .
 \(D_T\) is the thermally broadened DOS at \(E_F\) per site. Its error and the error of
 \(E_0\) are of order \(T^4\). Use \(E_0\) for energy differences between runs
 ([Recursion and terminators](theory/recursion.html), Fermi temperature and resolution).
-The report also gives the spread of \(D_T\) over the depths \(m\), \(m-4\) and \(m-8\) and the resulting
+The report also gives the spread of \(D_T\) over the depths \(m\), \(m-4\) and \(m-8\) (\(m+4\) and \(m+8\) below 16 steps) and the resulting
 uncertainty of \(E_0\). A spread above 5 % of \(D_T\) marks \(E_0\) as unreliable. The chains then do not resolve the
 Matsubara points. Raise `fermi_kt` or the number of steps.
 
@@ -150,7 +150,7 @@ band values: they leave out the electron-phonon and the Stoner enhancement.
 
 | Check | Limit | Status when not met |
 |---|---|---|
-| SCF converged (\(dV\)) | `tolerance` | `FAIL` |
+| SCF converged (\(dV\)), two iterations in a row | `tolerance` | `FAIL` |
 | \(E_\nu\) held at the top of its band window, last iteration / whole run | 0 in the last iteration | `FAIL` |
 | \(E_\nu\) at the floor \(D_l = l\), last iteration (printed only when nonzero) | none | `info` |
 | non-causal contour values (\(-\mathrm{Im}\,G \le 0\)), recursion | 0 | `WARN` |
@@ -158,6 +158,10 @@ band values: they leave out the electron-phonon and the Stoner enhancement.
 | cell charge residual, recursion | \(10^{-3}\) e per site | `WARN` |
 | kept \(S^\alpha\) range against the longest nearest atom-atom bond (`alat`), recursion | range ≥ bond | `WARN` |
 | thermal DOS spread over the depths \(m\), \(m-4\), \(m-8\) relative to \(D_T\), recursion with `fermi_kt` > 0 | 0.05 | `WARN` |
+| \(E_{tot}\) spread over the same depths | 0.25 mRy per site | `WARN` |
+| net charge and moment spread of a component over the same depths | 0.001 | `WARN` |
+| chain resolution \(2m\ln\rho\) at \(\mu + i\pi kT\) ([Recursion and terminators](theory/recursion.html)) | ≥ 4.5 | `WARN` |
+| chains that reached `recursion_steps` without meeting `chain_tol`, last iteration (printed only when nonzero) | 0, or energy, charges and moments resolved | `WARN` |
 | band energy from the moments against the eigenvalue sum, k-space | \(10^{-5}\) Ry | `WARN` |
 | recursion depth used, terminator fallbacks, Anderson restarts, \(E_F\) passes | none | `info` |
 
@@ -185,6 +189,9 @@ the text report. Numbers carry the full double precision; units are in the key n
 | `fermi_energy_ry`, `total_energy_ry_per_site` | \(E_F\), \(E_{tot}\) |
 | `total_energy_t0_ry_per_site`, `dos_ef_thermal_per_site_per_ry` | \(E_0\) at \(T = 0\) and \(D_T(E_F)\); recursion runs with `fermi_kt` > 0 only |
 | `dos_ef_thermal_spread_per_site_per_ry`, `total_energy_t0_depth_uncertainty_ry_per_site`, `total_energy_t0_reliable` | spread of \(D_T\) over the depths \(m\), \(m-4\), \(m-8\); the resulting uncertainty of \(E_0\); `false` when the spread exceeds 5 % or a \(D_T\) is negative |
+| `total_energy_depths_m_m4_m8_ry_per_site`, `total_energy_depth_spread_ry_per_site`, `total_energy_depth_resolved` | \(E_{tot}\) at the three depths `depth_check_steps`, their spread, and whether it is below 0.25 mRy |
+| `net_charge_depth_spread_e`, `moment_depth_spread_mub` | largest spread of a component's net charge and moment over these depths |
+| `chain_resolution_alpha`, `chains_at_recursion_steps` | \(2m\ln\rho\) at the lowest Matsubara point; chains that reached `recursion_steps` without meeting `chain_tol` |
 | `energy_terms_ry_per_site` | the terms of \(E_{tot}\) |
 | `components` | per component: label, species, sublattice, \(Z\), concentration, weight, net charge, moment, s/p/d occupations, s/p/d DOS at \(E_F\), energy terms; with +U also `hubbard` (`ueff_ry`, `shift_ry` and `nd_e` per spin) |
 | `dos_ef_per_site_per_ry` | \(N(E_F)\) per site |

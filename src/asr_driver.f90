@@ -1853,6 +1853,9 @@ contains
     rep%dos_thermal_spread = res%dos_thermal_spread; rep%etot_t0_err = res%etot_t0_err; rep%t0_ok = res%t0_ok
     rep%depth_checked = res%depth_checked; rep%etot_depth = res%etot_depth; rep%etot_depth_spread = res%etot_depth_spread
     rep%etot_depth_ok = res%etot_depth_ok
+    rep%depth_steps = res%depth_steps; rep%qnet_depth_spread = res%qnet_depth_spread
+    rep%moment_depth_spread = res%moment_depth_spread; rep%charge_depth_ok = res%charge_depth_ok
+    rep%chain_alpha = res%chain_alpha; rep%nchain_cap = res%nchain_cap; rep%nchain = res%nchain
     rep%atom_nn = res%atom_nn; rep%range_ok = res%range_ok
     rep%eterm = res%eterm
     if (allocated(res%ecomp)) rep%ecomp = res%ecomp

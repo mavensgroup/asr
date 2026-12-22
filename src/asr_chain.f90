@@ -7,7 +7,7 @@ module asr_chain
   implicit none
   private
   public :: ed_depth_tol, ed_nchain, ed_nlev, ed_nfall, ed_tail, cf_species, ed_project, chain_teams, chain_serial_frac, &
-            chain_vec_par, ed_ef_ref, gap_weight
+            chain_vec_par, ed_ef_ref, gap_weight, ed_rho_im, ed_lnrho, chain_lnrho
 
   !> adaptive depth: from level 8, every 4 levels, stop when the terminated Green function changes by less than ed_depth_tol
   !> (relative); 0 = always use the full depth.  ed_nchain / ed_nlev count chains and levels used (statistics).
@@ -24,6 +24,10 @@ module asr_chain
   !> 'gap' tail: the reference energy (E_F of the current pass) at which a gap of the chain spectrum is looked for.  The class
   !> SCF sets it before every pass of chains; huge = unset (the 'gap' tail is then 'hull').
   real(dp) :: ed_ef_ref = huge(1.0_dp)
+  !> Resolution of the chains at the lowest Matsubara node (manual, theory/recursion).  While ed_rho_im > 0, cf_species records
+  !> at every z with Im z = ed_rho_im the smallest ln rho of the chains in ed_lnrho (huge: none seen).  The error of G there
+  !> falls as rho^(-2m) with the steps m.  The class SCF sets ed_rho_im = pi kT for the contour passes only.
+  real(dp) :: ed_rho_im = 0.0_dp, ed_lnrho = huge(1.0_dp)
   !> The chains on a group-reduced operator (asr_edc, asr_ed3) project every new Lanczos vector onto the symmetric subspace
   !> (asr_augcls::augcls_project_c).  .false. switches this off: for tests and diagnostics only.
   logical :: ed_project = .true.
@@ -93,6 +97,13 @@ contains
     if (info == 0) then
       ilo = minloc(real(ev), 1); ihi = maxloc(real(ev), 1)
       aa = 0.5_dp * (ev(ilo) + ev(ihi)); bb = 0.25_dp * (ev(ihi) - ev(ilo))
+      if (ed_rho_im > 0.0_dp) then
+        if (abs(aimag(z) - ed_rho_im) <= 1.0e-9_dp * ed_rho_im) then
+          !$omp critical (ed_lnrho_min)
+          ed_lnrho = min(ed_lnrho, chain_lnrho(z, aa, bb))
+          !$omp end critical (ed_lnrho_min)
+        end if
+      end if
       if (trim(tl) == 'bp') call bp_fixed_point()
     else
       aa = a(m); bb = (0.0_dp, 0.0_dp); if (m > 1) bb = b(m - 1)
@@ -195,6 +206,19 @@ contains
       tm(m, m) = am
     end subroutine chain_matrix
   end subroutine cf_species
+
+  !> ln rho of z against the spectrum [aa - 2 bb, aa + 2 bb] of a chain (aa, bb: centre and quarter width of the hull).  rho > 1 is
+  !> the parameter of the ellipse with these foci through z: rho = max |d +- s| / |2 bb|, d = z - aa, s = (d^2 - 4 bb^2)^1/2.  The
+  !> larger root is the right one: with one fixed sign of s, rho turns into 1 / rho in one half of the band.  For Im z = eta small
+  !> inside the band, ln rho = 2 eta / W_eff, W_eff = 2 [(E+ - mu)(mu - E-)]^1/2.  huge for a spectrum of zero width.
+  pure real(dp) function chain_lnrho(z, aa, bb) result(lr)
+    complex(dp), intent(in) :: z, aa, bb
+    complex(dp) :: d, s
+    lr = huge(1.0_dp)
+    if (abs(bb) < 1.0e-14_dp) return
+    d = z - aa; s = sqrt(d * d - 4.0_dp * bb * bb)
+    lr = log(max(abs(d + s), abs(d - s)) / (2.0_dp * abs(bb)))
+  end function chain_lnrho
 
   !> Weight of the two-band tail ('gap'): x(1:m) the sorted real parts of the Ritz values, xi their imaginary parts, r the
   !> number below the reference energy.  g = x_r+1 - x_r is the spacing at the reference, d_loc the mean of the four

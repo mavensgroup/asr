@@ -191,21 +191,30 @@ kT \approx \frac{4.5\,W_\mathrm{eff}}{4\pi m}.
 With \(W_\mathrm{eff} \approx 1.7\) Ry this gives about 9 mRy at 66 to 72 steps. The \(T^4\) remainder is then a few
 \(10^{-2}\) mRy per site. At 36 steps the rule asks for about 17 mRy. The \(T^4\) remainder is then too large. So the
 energy route `ed3` needs about 65 steps or more for energy differences at this accuracy.
+\(W_\mathrm{eff}\) depends on the metric of the chains. In one ordered fcc compound it is 1.2 Ry with `central` and 2.0 Ry with
+`gamma`. So one product of steps and \(kT\) does not suit every run.
 
-The code checks the resolution itself, in two ways.
+The code checks the resolution itself, in three ways.
+
+* **The rule.** After the \(E_F\) search of the first iteration the code takes \(\alpha = 2m\ln\rho\) from its own chains at
+  \(\mu + i\pi kT\). With \(A\) and \(B\) the centre and the quarter width of the chain spectrum and \(d = \mu + i\pi kT - A\),
+  \(\rho = \max|d \pm \sqrt{d^2 - 4B^2}|/|2B|\). Inside the band this is the \(\alpha\) above. The smallest value of all chains counts.
+  Below 4.5 the run prints a warning with the number of steps it needs, and `asr.out` carries it too. Very short chains
+  see too narrow a spectrum. Their \(\alpha\) is an upper bound. The limit 4.5 suits energies. Soft moments can need more.
 
 * **The energy.** After the last iteration the code evaluates \(E_\mathrm{tot}\) again at the input potential of that
-  iteration, with the chains cut by 4 and 8 steps. Each of these passes repeats the \(E_F\) search, the densities and the
+  iteration, with the chains cut by 4 and 8 steps. Chains of fewer than 16 steps are lengthened by 4 and 8 steps instead. Each of these passes repeats the \(E_F\) search, the densities and the
   energy, without mixing. The spread of the three energies is the depth uncertainty of \(E_\mathrm{tot}\). The energy counts
-  as resolved when the spread stays below 0.25 mRy per site. Otherwise `asr.out` carries a warning. The check costs two
+  as resolved when the spread stays below 0.25 mRy per site. The same passes give the spread of the net charge and the moment
+  of each component, with the limit 0.001. Otherwise `asr.out` carries a warning. The check costs two
   passes of the contour. `[asr] depth_check = false` switches it off.
 * **The Sommerfeld term.** The code evaluates \(D_T\) at full depth and with the chains cut by 4 and 8 steps. Its spread
   times \(\tfrac{\pi^2}{6}(kT)^2\) is the depth uncertainty of the correction to \(T = 0\). \(E_0\) counts as reliable
   when all three values are positive and the spread stays below 5 % of \(D_T\).
 
-The second check alone is not enough. In a magnetic compound with empty spheres (96 steps, `fermi_kt` = 0.008) it gave
+The check of the Sommerfeld term alone is not enough. In a magnetic compound with empty spheres (96 steps, `fermi_kt` = 0.008) it gave
 0.006 mRy per site. Going from 96 to 120 steps moved the energy by 1 mRy per site. The cut depths only shorten chains that
-run to the full depth. With `depth_tol` > 0 the other chains stop early anyway. At `fermi_kt` = 0.001 this happens often: a d metal with \(E_F\) on a steep edge of the d
+run to the full depth. With `depth_tol` or `chain_tol` > 0 the other chains stop early anyway, and the check does not see their error. At `fermi_kt` = 0.001 this happens often: a d metal with \(E_F\) on a steep edge of the d
 band gave \(D_T\) between 480 and 1560 states per Ry against 32. The thermal DOS step then costs about 6 % of the
 contour time.
 

@@ -12,7 +12,8 @@
 !>      is not safe (2 % of the largest entry, a factor 2 on a small one); far species need 4 (0.1 %);
 !>  (S) the shell values of the screening kernel;
 !>  (D3) route ed3: as (D) for the full-ASA secular matrix K(z) = eps - h + u h + h u - h Q h (dense, unscaled) with the
-!>      trace formula of epi3_integrand and the chains of asr_ed3;
+!>      trace formula of epi3_integrand and the chains of asr_ed3, in every metric of the chains (ed3_metric), and the
+!>      independence of the metric with rank truncation;
 !>  (T3) route ed3: the Fermi contour of the ed3 chains equals sum_i f(e_i) de_i/dlambda of the generalised eigenproblem
 !>      H x = e O x (dense, ordered medium);
 !>  (M) mu derivative: the thermal window of the chains equals d/dmu of the exact dOmega/dlambda (central difference), and
@@ -34,7 +35,7 @@ program test_epi
   use asr_screening
   use asr_testing
   use asr_lapack, only: zgesv, dsyev, dsygv
-  use asr_ed3, only: ed3_t, ed3_work_t, ed3_work_init, ed3_blocks
+  use asr_ed3, only: ed3_t, ed3_work_t, ed3_work_init, ed3_blocks, ed3_metric
   !$ use omp_lib, only: omp_set_num_threads
   implicit none
   integer, parameter :: lsup = 2, mg = 2 * lsup
@@ -726,7 +727,7 @@ contains
     integer :: lo(9), ia
     ml = mdl
     pt = epi_path(par(a), par(b), lam)
-    call epi3_setup(ml, par, pt, ed)
+    call epi3_setup(ml, par, pt, ed, kap=1)
     call augcls_set_params(op, ml)
     call augcls_freeze_any(op, 1, 4); call augcls_freeze_any(op, jp, sj)
     call epi_adapted(dd, vec, chi, lo)
@@ -781,8 +782,31 @@ contains
         abs(tr - ref), abs(tru - ref)
       call check_close(abs(tr - ref) / abs(ref), 0.0_dp, 1.0e-8_dp, 'ed3: frozen-pair chains (pair group) == exact configuration average of -Tr[K^-1 dK/dlambda]')
       call check_close(abs(tru - ref) / abs(ref), 0.0_dp, 1.0e-8_dp, 'ed3: frozen-pair chains (no symmetry) == exact configuration average')
+      do i = 1, 2                                       ! the same with the scale of the sublattice on every site
+        ed3_metric = trim(merge('sublattice', 'gamma     ', i == 1))
+        tr = chain_trace3(op, mdl, d, 1, 2, lam, sj, z, 140)
+        print '(a,a,a,es9.2)', '    metric ', trim(ed3_metric), ': chains - exact ', abs(tr - ref)
+        call check_close(abs(tr - ref) / abs(ref), 0.0_dp, 1.0e-8_dp, 'ed3: frozen-pair chains, metric '//trim(ed3_metric)// &
+                         ' == exact configuration average')
+        tru = chain_trace3(op, mdl, d, 1, 2, lam, sj, z, 6)
+        ed3_metric = 'central'
+        call check(abs(tru - chain_trace3(op, mdl, d, 1, 2, lam, sj, z, 6)) > 1.0e-6_dp * abs(ref), &
+                   'ed3: test sensitivity: short pair chains do depend on the metric')
+      end do
     end do
-    call augcls_free(op); call augcls_free(opu); deallocate (cls)
+    call augcls_free(op); call augcls_free(opu)
+    ! rank truncation: every site lists the species of one sublattice, configurations with two flips are cut (rank 1)
+    mdl%nsc = 3; do i = 1, 3; mdl%spc(:, i) = [1, 2, 3]; mdl%conc(:, i) = xc; end do
+    call build_augcls_operator(g, mdl, cls, perm, d, 1, 8, op, maxrank=1, flippable=fl)
+    ref = chain_trace3(op, mdl, d, 1, 2, lam, 2, z, 140)
+    do i = 1, 2
+      ed3_metric = trim(merge('sublattice', 'gamma     ', i == 1))
+      tr = chain_trace3(op, mdl, d, 1, 2, lam, 2, z, 140)
+      ed3_metric = 'central'
+      print '(a,i0,a,es9.2)', '  ed3, rank 1, metric ', i, ' - central: ', abs(tr - ref)
+      call check_close(abs(tr - ref) / abs(ref), 0.0_dp, 1.0e-8_dp, 'ed3: pair chains with rank truncation do not depend on the metric')
+    end do
+    call augcls_free(op); deallocate (cls)
     ! (T3) contour against the generalised eigenproblem, ordered medium, path 1 -> 3 at lambda 0.6, partner species 2
     allocate (cls(g%n)); cls = 1; cls(jp) = 2
     fl = .false.; spsite = 1

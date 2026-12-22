@@ -111,6 +111,21 @@ program test_epi_scf
       call check(ue(2, 2) > 0.0_dp, 'route ed3: the screened Coulomb interaction favours unlike neighbours')
     end associate
     call check(r3%epi_wbelow < wbelow_tol, 'route ed3: no weight of a path site below the contour bottom')
+    ! the metric of the chains reaches the pair chains; the exact tables do not depend on it, these short chains do
+    inp%ci%ed_metric = 'gamma'
+    call class_scf(inp%ci, r3b)
+    inp%ci%ed_metric = 'central'
+    if (size(r3b%epi) == 1) then
+      associate (ug => r3b%epi(1)%uband)
+        print '(a,2f10.4)', '  route ed3, metric gamma / central: V(Cu,Ni) band (mRy; settings not converged) ', 1.0e3_dp * ug(2, 2), &
+          1.0e3_dp * r3%epi(1)%uband(2, 2)
+        call check_close(maxval(abs(ug(2:3, 2:3) - ug(2, 2))) / abs(ug(2, 2)), 0.0_dp, 1.0e-7_dp, &
+                         'route ed3, metric gamma: U(2,2) = U(2,3) = U(3,2) = U(3,3) for the relabelled species')
+        call check(ug(2, 2) /= r3%epi(1)%uband(2, 2), 'route ed3: [asr] ed_metric reaches the pair chains')
+      end associate
+    else
+      call check(.false., 'route ed3, metric gamma: one pair type')
+    end if
     inp%ci%eblock = 8
     call class_scf(inp%ci, r3b)
     if (size(r3b%epi) == 1) then

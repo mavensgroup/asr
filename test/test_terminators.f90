@@ -9,6 +9,7 @@ program test_terminators
   use asr_terminator
   use asr_testing, only: check
   use asr_endep, only: cf_species, ed_tail
+  use asr_chain, only: chain_lnrho, ed_rho_im, ed_lnrho
   implicit none
   integer, parameter :: ne = 81
   integer :: n, k, centre, m, ie
@@ -151,8 +152,40 @@ program test_terminators
   print '(a,f8.3,a,f10.1)', '    Cr e_g chain, |dG/dz| / (-Im G / Im z): hull', rh, '   bp', rb
   call check(rh < 1.0_dp, 'hull tail obeys the Nevanlinna bound |dG/dz| <= -Im G / Im z (energy-dependent Cr e_g chain)')
   call check(rb > 1.0_dp, 'test sensitivity: the bp tail breaks the bound on the same chain')
+  ! 8. Resolution of a chain: the error of G falls as rho^(-2m).  Constant chain a = 0, b = 1/2 (semicircle on [-1, 1]), exact G known.
+  call resolution()
   call report_all()
 contains
+  subroutine resolution()
+    complex(dp) :: ac(168), bc(168), c1(168), gm(2), f1, zz, gx
+    real(dp), parameter :: x0(4) = [0.0_dp, 0.6_dp, -0.6_dp, -0.95_dp], eta = 0.02_dp
+    real(dp) :: lr, meas, e(2, 0:7)
+    integer :: j, i
+    ac = (0.0_dp, 0.0_dp); bc = (0.5_dp, 0.0_dp); c1 = (0.0_dp, 0.0_dp)
+    do j = 1, size(x0)
+      zz = cmplx(x0(j), eta, dp)
+      lr = chain_lnrho(zz, (0.0_dp, 0.0_dp), (0.5_dp, 0.0_dp))
+      gx = 2.0_dp * (zz - sqrt(zz - 1.0_dp) * sqrt(zz + 1.0_dp))
+      do i = 0, 7                    ! largest error of eight neighbouring lengths: the oscillation drops out; rho^(2m) >> 1 throughout
+        call cf_species(ac, bc, c1, 120 + i, zz, gm(1), f1, tail_in='none')
+        call cf_species(ac, bc, c1, 160 + i, zz, gm(2), f1, tail_in='none')
+        e(:, i) = abs(gm - gx)
+      end do
+      meas = log(maxval(e(1, :)) / maxval(e(2, :))) / 80.0_dp
+      print '(a,f6.2,a,2f9.5)', '    chain error, Re z =', x0(j), ': ln(rho) measured, formula ', meas, lr
+      call check(abs(meas - lr) < 0.03_dp * lr, 'the chain error falls as rho^(-2m), rho of chain_lnrho')
+    end do
+    lr = chain_lnrho(cmplx(0.3_dp, 1.0e-3_dp, dp), (0.0_dp, 0.0_dp), (0.5_dp, 0.0_dp))
+    call check(abs(lr - 1.0e-3_dp / sqrt(1.0_dp - 0.09_dp)) < 1.0e-8_dp, 'ln rho -> 2 eta / W_eff inside the band')
+    call check(chain_lnrho(cmplx(2.0_dp, 1.0e-3_dp, dp), (0.0_dp, 0.0_dp), (0.5_dp, 0.0_dp)) > 1.0_dp, 'ln rho outside the band is finite and large')
+    ed_rho_im = eta; ed_lnrho = huge(1.0_dp)
+    call cf_species(ac, bc, c1, 40, cmplx(0.0_dp, eta, dp), gm(1), f1, tail_in='hull')
+    call check(abs(ed_lnrho - eta) < 0.01_dp * eta, 'cf_species records ln rho at the watched height')
+    ed_lnrho = huge(1.0_dp)
+    call cf_species(ac, bc, c1, 40, cmplx(0.0_dp, 2.0_dp * eta, dp), gm(1), f1, tail_in='hull')
+    call check(ed_lnrho > 1.0e30_dp, 'cf_species records nothing at another height')
+    ed_rho_im = 0.0_dp
+  end subroutine resolution
   !> |G(z2) - G(z1)| / |z2 - z1| divided by min(-Im G) / Im z for the two chains of test 7, terminated with the given tail
   real(dp) function nevanlinna_ratio(tail)
     character(*), intent(in) :: tail

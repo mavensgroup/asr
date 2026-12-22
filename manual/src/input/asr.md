@@ -42,7 +42,7 @@ there is no size to converge. The key `supercell` of earlier versions is read an
 | `ed_terminator` | `hull` | Tail of each chain: `hull`, `bp`, `avg2`, `gap` (experimental, gapped spectra), `exact` (diagnostic: a converged linear solve on the cluster, route `ed3`, `energy_block = 0`). Keep `hull` ([Recursion and terminators](../theory/recursion.html)) |
 | `depth_tol` | `1e-5` | A chain stops early when \(G\) changes by less than this; `levels` is the maximum |
 | `chain_tol` | `0` | Route `ed3`: stop each contour chain when its share of the node's energy and charge has changed by less than this over the last 16 steps (Ry and electrons per site per node). The thermal DOS chains follow their share of the energy at \(T=0\). 0 = off; with a value, `recursion_steps` is the cap ([Energy dependence](../theory/energy_dependent.html)) |
-| `ed_metric` | `central` | Route `ed3`: scale of the chains, `central`, `sublattice` or `gamma`. The moments do not depend on it; the convergence near the real axis does ([Energy dependence](../theory/energy_dependent.html)) |
+| `ed_metric` | `central` | Route `ed3`: scale of the chains, `central`, `sublattice` or `gamma`, in the SCF and in `[epi]`. The moments do not depend on it; the convergence near the real axis does ([Energy dependence](../theory/energy_dependent.html)) |
 | `sum_rule_check` | `true` if every sublattice holds one species, else `false` | Before the first iteration, one pass of the contour up to 6 Ry at the start potential; prints the zeroth moments per channel, which should be near 1. It costs one contour pass: seconds to minutes for an ordered compound, hours for a disordered sublattice with a large augmented space. Its time is a separate line of the timing table |
 
 ### Route (Hamiltonian-dependent)
