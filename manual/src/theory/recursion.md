@@ -198,7 +198,8 @@ The code checks the resolution itself, in three ways.
 
 * **The rule.** After the \(E_F\) search of the first iteration the code takes \(\alpha = 2m\ln\rho\) from its own chains at
   \(\mu + i\pi kT\). With \(A\) and \(B\) the centre and the quarter width of the chain spectrum and \(d = \mu + i\pi kT - A\),
-  \(\rho = \max|d \pm \sqrt{d^2 - 4B^2}|/|2B|\). Inside the band this is the \(\alpha\) above. The smallest value of all chains counts.
+  \(\rho = \max|d \pm \sqrt{d^2 - 4B^2}|/|2B|\). Inside the band this is the \(\alpha\) above. The median over the chains counts, since a long chain can have a stray
+  eigenvalue far outside its spectrum.
   Below 4.5 the run prints a warning with the number of steps it needs, and `asr.out` carries it too. Very short chains
   see too narrow a spectrum. Their \(\alpha\) is an upper bound. The limit 4.5 suits energies. Soft moments can need more.
 

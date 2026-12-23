@@ -68,7 +68,7 @@ module asr_class_scf
   use asr_ed3
   use asr_augblk, only: blk_work_t, blk_work_init, blk_nbmax
   use asr_chain, only: ed_depth_tol, ed_nchain, ed_nlev, ed_nfall, ed_tail, chain_teams, chain_vec_par, ed_ef_ref, &
-                       ed_rho_im, ed_lnrho
+                       ed_rho_im, chain_rho_reset, chain_rho_median
   !$ use omp_lib, only: omp_get_max_threads, omp_set_num_threads, omp_get_max_active_levels, omp_set_max_active_levels
   use asr_crystal, only: structure_t, ws_radius, in_first_shell, nearest_atom_distance, geo_tol
   use asr_crystal_symmetry, only: symop_t, space_group, is_monomial, orbital_matrix, orbital_groups, reduction_ops
@@ -217,7 +217,7 @@ module asr_class_scf
     real(dp) :: qnet_depth_spread = 0.0_dp, moment_depth_spread = 0.0_dp
     logical :: charge_depth_ok = .true.
     !> resolution of the chains at the lowest Matsubara node, last iteration (fermi_kt > 0): chain_alpha = 2 m ln rho for m =
-    !> recursion steps (asr_chain::chain_lnrho, the smallest over the chains), 4 pi m kT / W_eff inside the band.  The error of G there
+    !> recursion steps (asr_chain::chain_lnrho, the median over the chains), 4 pi m kT / W_eff inside the band.  The error of G there
     !> falls as exp(-chain_alpha).  Resolved: >= chain_alpha_min.  Negative: not evaluated.
     real(dp) :: chain_alpha = -1.0_dp
     !> window rule (chain_tol > 0), last iteration: chains that reached recursion_steps without meeting chain_tol, and all chains
@@ -1269,9 +1269,9 @@ contains
       real(dp) :: lmin, ktn
       res%chain_alpha = -1.0_dp
       if (inp%fermi_kt <= 0.0_dp) return
-      allocate (lr(par_size())); lr = (0.0_dp, 0.0_dp); lr(par_rank() + 1) = cmplx(min(ed_lnrho, 1.0e30_dp), 0.0_dp, dp)
+      allocate (lr(par_size())); lr = (0.0_dp, 0.0_dp); lr(par_rank() + 1) = cmplx(min(chain_rho_median(), 1.0e30_dp), 0.0_dp, dp)
       if (par_size() > 1) call par_sum_z(lr, size(lr))
-      lmin = minval(real(lr))
+      lmin = minval(real(lr))                                ! several ranks: the smallest of their medians
       if (lmin >= 1.0e30_dp .or. lmin <= 0.0_dp) return      ! no chain with a tail (exact reference, chains of one step)
       res%chain_alpha = 2.0_dp * real(nlev, dp) * lmin
       if (.not. say) return
@@ -1299,7 +1299,7 @@ contains
       integer :: j, o, gg, kk, ll, nq, pp_
       ed_ef_ref = efv                              ! 'gap' tail: the gap is looked for at this E_F (asr_chain)
       call contour(efv, zq, wq, nq)
-      ed_lnrho = huge(1.0_dp); ed_rho_im = pi * max(inp%fermi_kt, 0.0_dp)   ! resolution at the lowest Matsubara node
+      call chain_rho_reset(); ed_rho_im = pi * max(inp%fermi_kt, 0.0_dp)   ! resolution at the lowest Matsubara node
       allocate (gz(nq + 1, nomax, ncomp, nsp))
       mo = 0.0_dp; dosv = 0.0_dp; dm = 0.0_dp
       if (.not. ed3) then

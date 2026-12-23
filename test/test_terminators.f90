@@ -9,7 +9,7 @@ program test_terminators
   use asr_terminator
   use asr_testing, only: check
   use asr_endep, only: cf_species, ed_tail
-  use asr_chain, only: chain_lnrho, ed_rho_im, ed_lnrho
+  use asr_chain, only: chain_lnrho, ed_rho_im, chain_rho_reset, chain_rho_record, chain_rho_median
   implicit none
   integer, parameter :: ne = 81
   integer :: n, k, centre, m, ie
@@ -178,12 +178,17 @@ contains
     lr = chain_lnrho(cmplx(0.3_dp, 1.0e-3_dp, dp), (0.0_dp, 0.0_dp), (0.5_dp, 0.0_dp))
     call check(abs(lr - 1.0e-3_dp / sqrt(1.0_dp - 0.09_dp)) < 1.0e-8_dp, 'ln rho -> 2 eta / W_eff inside the band')
     call check(chain_lnrho(cmplx(2.0_dp, 1.0e-3_dp, dp), (0.0_dp, 0.0_dp), (0.5_dp, 0.0_dp)) > 1.0_dp, 'ln rho outside the band is finite and large')
-    ed_rho_im = eta; ed_lnrho = huge(1.0_dp)
-    call cf_species(ac, bc, c1, 40, cmplx(0.0_dp, eta, dp), gm(1), f1, tail_in='hull')
-    call check(abs(ed_lnrho - eta) < 0.01_dp * eta, 'cf_species records ln rho at the watched height')
-    ed_lnrho = huge(1.0_dp)
-    call cf_species(ac, bc, c1, 40, cmplx(0.0_dp, 2.0_dp * eta, dp), gm(1), f1, tail_in='hull')
-    call check(ed_lnrho > 1.0e30_dp, 'cf_species records nothing at another height')
+    ed_rho_im = eta; call chain_rho_reset()
+    call check(chain_rho_median() > 1.0e30_dp, 'no chain recorded: no value')
+    do i = 1, 5
+      ac(40) = merge((3.0_dp, 0.0_dp), (0.0_dp, 0.0_dp), i == 3)          ! one chain with a stray Ritz value far above its band
+      call cf_species(ac, bc, c1, 12, cmplx(0.0_dp, eta, dp), gm(1), f1, tail_in='hull')     ! a depth test on the way: not recorded
+      call cf_species(ac, bc, c1, 40, cmplx(0.0_dp, eta, dp), gm(1), f1, tail_in='hull')
+      call chain_rho_record()
+      call cf_species(ac, bc, c1, 40, cmplx(0.0_dp, 2.0_dp * eta, dp), gm(1), f1, tail_in='hull')
+      call chain_rho_record()                                             ! another height: not recorded
+    end do
+    call check(abs(chain_rho_median() - eta) < 0.01_dp * eta, 'median ln rho at the watched height, one chain with a stray Ritz value')
     ed_rho_im = 0.0_dp
   end subroutine resolution
   !> |G(z2) - G(z1)| / |z2 - z1| divided by min(-Im G) / Im z for the two chains of test 7, terminated with the given tail

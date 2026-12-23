@@ -15,7 +15,7 @@ module asr_ed3
   use asr_kinds, only: dp
   use asr_augcls, only: class_alloy_t, augcls_op, augcls_hp_c, augcls_rand_c, augcls_project_c, augcls_leak_c, augcls_amp_c
   use asr_lmto_ham, only: potpar_t, to_alpha, o_alpha
-  use asr_chain, only: ed_depth_tol, ed_nchain, ed_nlev, cf_species, ed_project, chain_vec_par, ed_tail
+  use asr_chain, only: ed_depth_tol, ed_nchain, ed_nlev, cf_species, ed_project, chain_vec_par, ed_tail, chain_rho_record
   use asr_augblk, only: blk_work_t, blk_kmul3, blk_project
   use asr_lapack, only: dsterf
   implicit none
@@ -418,6 +418,7 @@ contains
       call cf_closed(a, b, c, m, z, g, f)
     else
       call cf_species(a, b, c, m, z, g, f)
+      call chain_rho_record()
     end if
   end subroutine chain
 
@@ -886,6 +887,7 @@ contains
         call cf_closed(a(:, j), b(:, j), c(:, j), m(j), zs(j), g(j), f(j))
       else
         call cf_species(a(:, j), b(:, j), c(:, j), m(j), zs(j), g(j), f(j))
+        call chain_rho_record()
       end if
     end do
     !$omp atomic

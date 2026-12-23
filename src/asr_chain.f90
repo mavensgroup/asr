@@ -7,7 +7,8 @@ module asr_chain
   implicit none
   private
   public :: ed_depth_tol, ed_nchain, ed_nlev, ed_nfall, ed_tail, cf_species, ed_project, chain_teams, chain_serial_frac, &
-            chain_vec_par, ed_ef_ref, gap_weight, ed_rho_im, ed_lnrho, chain_lnrho
+            chain_vec_par, ed_ef_ref, gap_weight, ed_rho_im, chain_lnrho, &
+            chain_rho_reset, chain_rho_record, chain_rho_median
 
   !> adaptive depth: from level 8, every 4 levels, stop when the terminated Green function changes by less than ed_depth_tol
   !> (relative); 0 = always use the full depth.  ed_nchain / ed_nlev count chains and levels used (statistics).
@@ -24,10 +25,16 @@ module asr_chain
   !> 'gap' tail: the reference energy (E_F of the current pass) at which a gap of the chain spectrum is looked for.  The class
   !> SCF sets it before every pass of chains; huge = unset (the 'gap' tail is then 'hull').
   real(dp) :: ed_ef_ref = huge(1.0_dp)
-  !> Resolution of the chains at the lowest Matsubara node (manual, theory/recursion).  While ed_rho_im > 0, cf_species records
-  !> at every z with Im z = ed_rho_im the smallest ln rho of the chains in ed_lnrho (huge: none seen).  The error of G there
-  !> falls as rho^(-2m) with the steps m.  The class SCF sets ed_rho_im = pi kT for the contour passes only.
-  real(dp) :: ed_rho_im = 0.0_dp, ed_lnrho = huge(1.0_dp)
+  !> Resolution of the chains at the lowest Matsubara node (manual, theory/recursion).  While ed_rho_im > 0, every finished chain
+  !> at a z with Im z = ed_rho_im records its ln rho (chain_rho_record).  The error of G there falls as rho^(-2m) with the steps m.
+  !> The class SCF sets ed_rho_im = pi kT for the contour passes only and takes the median over the chains.  The median, because
+  !> a long complex chain can have a stray Ritz value far outside its spectrum.  In an ordered fcc compound (96 steps) such a value
+  !> made the hull of a chain wider by half and its ln rho 40 times smaller than the median.
+  real(dp) :: ed_rho_im = 0.0_dp
+  real(dp), allocatable :: lnrho_all(:)
+  integer :: lnrho_n = 0
+  real(dp) :: lnrho_last = huge(1.0_dp)            !! of the last cf_species call of this thread; huge: not at the watched height
+  !$omp threadprivate(lnrho_last)
   !> The chains on a group-reduced operator (asr_edc, asr_ed3) project every new Lanczos vector onto the symmetric subspace
   !> (asr_augcls::augcls_project_c).  .false. switches this off: for tests and diagnostics only.
   logical :: ed_project = .true.
@@ -84,6 +91,7 @@ contains
     integer :: j, k, info, ilo, ihi
     character(len=8) :: tl
     tl = ed_tail; if (present(tail_in)) tl = tail_in
+    lnrho_last = huge(1.0_dp)
     if (m >= 2 .and. trim(tl) /= 'none') then
       tm = (0.0_dp, 0.0_dp)
       do j = 1, m
@@ -98,11 +106,7 @@ contains
       ilo = minloc(real(ev), 1); ihi = maxloc(real(ev), 1)
       aa = 0.5_dp * (ev(ilo) + ev(ihi)); bb = 0.25_dp * (ev(ihi) - ev(ilo))
       if (ed_rho_im > 0.0_dp) then
-        if (abs(aimag(z) - ed_rho_im) <= 1.0e-9_dp * ed_rho_im) then
-          !$omp critical (ed_lnrho_min)
-          ed_lnrho = min(ed_lnrho, chain_lnrho(z, aa, bb))
-          !$omp end critical (ed_lnrho_min)
-        end if
+        if (abs(aimag(z) - ed_rho_im) <= 1.0e-9_dp * ed_rho_im) lnrho_last = chain_lnrho(z, aa, bb)
       end if
       if (trim(tl) == 'bp') call bp_fixed_point()
     else
@@ -206,6 +210,37 @@ contains
       tm(m, m) = am
     end subroutine chain_matrix
   end subroutine cf_species
+
+  !> forget the recorded values
+  subroutine chain_rho_reset()
+    lnrho_n = 0
+    if (.not. allocated(lnrho_all)) allocate (lnrho_all(256))
+  end subroutine chain_rho_reset
+
+  !> called once per finished chain, after its last cf_species: keeps the ln rho of that call if z was at the watched height
+  subroutine chain_rho_record()
+    real(dp), allocatable :: t(:)
+    if (lnrho_last > 1.0e30_dp) return
+    !$omp critical (chain_rho_list)
+    if (.not. allocated(lnrho_all)) allocate (lnrho_all(256))
+    if (lnrho_n == size(lnrho_all)) then
+      allocate (t(2 * lnrho_n)); t(1:lnrho_n) = lnrho_all; call move_alloc(t, lnrho_all)
+    end if
+    lnrho_n = lnrho_n + 1; lnrho_all(lnrho_n) = lnrho_last
+    !$omp end critical (chain_rho_list)
+    lnrho_last = huge(1.0_dp)
+  end subroutine chain_rho_record
+
+  !> median of the recorded values (the lower one of the middle pair); huge when there are none
+  real(dp) function chain_rho_median() result(md)
+    integer :: i, n
+    md = huge(1.0_dp); n = lnrho_n
+    do i = 1, n
+      if (count(lnrho_all(1:n) < lnrho_all(i)) <= (n - 1) / 2 .and. count(lnrho_all(1:n) <= lnrho_all(i)) > (n - 1) / 2) then
+        md = lnrho_all(i); return
+      end if
+    end do
+  end function chain_rho_median
 
   !> ln rho of z against the spectrum [aa - 2 bb, aa + 2 bb] of a chain (aa, bb: centre and quarter width of the hull).  rho > 1 is
   !> the parameter of the ellipse with these foci through z: rho = max |d +- s| / |2 bb|, d = z - aa, s = (d^2 - 4 bb^2)^1/2.  The
