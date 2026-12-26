@@ -96,7 +96,8 @@ program test_epi_scf
   end if
 
   ! route ed3: the full-ASA pair chains, first shell, single energies and energy blocks
-  inp%ci%route = 'ed3'; inp%ci%eblock = 0; inp%ci%epi_shells = 1
+  ! (metric central set here; the default is gamma, compared below)
+  inp%ci%route = 'ed3'; inp%ci%eblock = 0; inp%ci%epi_shells = 1; inp%ci%ed_metric = 'central'
   call class_scf(inp%ci, r3)
   call check(size(r3%epi) == 1, 'route ed3: one pair type')
   if (size(r3%epi) == 1) then

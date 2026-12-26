@@ -70,8 +70,9 @@ The reduction is exact.
     few per cent, and self-consistency multiplies it by the softness of the
     moments (up to about 7 for Fe). Route `ed3` therefore takes 200 steps by
     default. Route `edc` takes `levels` steps by default: set `recursion_steps`
-    there. With many steps set `chain_tol = 1e-7` on route `ed3`; each chain then
-    stops when it is converged.
+    there. The chains of the contour stop earlier when they are converged
+    (`depth_tol`). The DOS curve on the real axis can then take longer than the
+    SCF; reduce `[dos] npoints` if it is not needed.
 
 ## Energy-dependent route
 
