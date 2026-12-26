@@ -385,8 +385,7 @@
         },
         "recursion_steps": {
           "type": "integer",
-          "description": "Lanczos steps; 0 = levels, otherwise >= levels",
-          "default": 0,
+          "description": "Lanczos steps; 0 = levels, otherwise >= levels; default 200 with route ed3, 0 with route edc",
           "minimum": 0
         },
         "rank": {
@@ -462,7 +461,7 @@
         "ed_metric": {
           "type": "string",
           "description": "Route ed3: scale of the chains",
-          "default": "central",
+          "default": "gamma",
           "enum": [
             "central",
             "sublattice",

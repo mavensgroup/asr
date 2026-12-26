@@ -68,7 +68,10 @@ The reduction is exact.
     Green function of that node set. For random fcc Fe-Ni-Cr and CoCrFeNi this
     takes 64 to 100 steps. At 24 steps the moments carry a termination error of a
     few per cent, and self-consistency multiplies it by the softness of the
-    moments (up to about 7 for Fe).
+    moments (up to about 7 for Fe). Route `ed3` therefore takes 200 steps by
+    default. Route `edc` takes `levels` steps by default: set `recursion_steps`
+    there. With many steps set `chain_tol = 1e-7` on route `ed3`; each chain then
+    stops when it is converged.
 
 ## Energy-dependent route
 

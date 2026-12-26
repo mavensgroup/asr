@@ -53,7 +53,8 @@ program test_cluster_scf
     '[[sublattice]]'//nl//'name = "a"'//nl//'positions = [[0.0, 0.0, 0.0]]'//nl//'species = ["Cu", "Zn"]'//nl// &
     'concentrations = [0.8, 0.2]'//nl// &
     '[[sublattice]]'//nl//'name = "b"'//nl//'positions = [[0.5, 0.5, 0.5]]'//nl//'species = ["Zn", "Cu"]'//nl// &
-    'concentrations = [0.75, 0.25]'//nl//sp_cu//sp_zn//common//'spin = 1'//nl//asr2//'route = "ed3"'//nl
+    'concentrations = [0.75, 0.25]'//nl//sp_cu//sp_zn//common//'spin = 1'//nl//asr2//'route = "ed3"'//nl// &
+    'ed_metric = "central"'//nl
   logical :: prt
   character(len=16) :: arg
   prt = .false.

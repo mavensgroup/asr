@@ -90,7 +90,7 @@ scf = {
 }
 asr = {
     "levels": k(I, "Recursion depth", 4, minimum=2),
-    "recursion_steps": k(I, "Lanczos steps; 0 = levels, otherwise >= levels", 0, minimum=0),
+    "recursion_steps": k(I, "Lanczos steps; 0 = levels, otherwise >= levels; default 200 with route ed3, 0 with route edc", minimum=0),
     "rank": k(I, "Maximum number of simultaneously flipped sites in an augmented-space state", 1, minimum=0),
     "supercell": k(I, "Read and ignored (earlier versions)"),
     "flip_radius": k(N, "Only sites within this distance may flip", 99),
@@ -102,7 +102,7 @@ asr = {
     "ed_terminator": k(S, "Tail of each chain; keep hull", "hull", enum=["hull", "bp", "avg2", "gap", "exact"]),
     "depth_tol": k(N, "A chain stops early when G changes by less than this", 1e-5, minimum=0),
     "chain_tol": k(N, "Route ed3: stop each contour chain on the change of its share; 0 = off", 0, minimum=0),
-    "ed_metric": k(S, "Route ed3: scale of the chains", "central", enum=["central", "sublattice", "gamma"]),
+    "ed_metric": k(S, "Route ed3: scale of the chains", "gamma", enum=["central", "sublattice", "gamma"]),
     "route": k(S, "edc: AMscf energy-dependent H(2); ed3: full generalised ASA problem", "edc", enum=["edc", "ed3"]),
     "energy_block": k(I, "Contour energies per chain block; 0 = one chain per energy", 0, minimum=0),
     "ef_linear_max": k(N, "Ry; E_F steps up to this size are taken to first order; 0 = off", 0, minimum=0),

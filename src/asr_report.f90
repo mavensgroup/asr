@@ -549,12 +549,8 @@ contains
       call wline(u, line)
     else
       if (trim(r%route) == 'ed3') then
-        if (trim(r%ed_metric) == 'central') then
-          call wline(u, ' Hamiltonian        : TB-LMTO-ASA, full generalised ASA problem (route ed3)')
-        else
-          call wline(u, ' Hamiltonian        : TB-LMTO-ASA, full generalised ASA problem (route ed3, metric '// &
-                     trim(r%ed_metric)//')')
-        end if
+        call wline(u, ' Hamiltonian        : TB-LMTO-ASA, full generalised ASA problem (route ed3, metric '// &
+                   trim(r%ed_metric)//')')
       else
         call wline(u, ' Hamiltonian        : TB-LMTO-ASA, energy-dependent ASR, route edc (H^(2) form)')
       end if

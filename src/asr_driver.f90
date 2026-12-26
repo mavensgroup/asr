@@ -528,7 +528,6 @@ contains
                    '[asr]', msg)
     if (len(msg) > 0) return
     call get_value(child, 'levels', inp%ci%nlevels, 4)
-    call get_value(child, 'recursion_steps', inp%ci%nrec, 0)
     call get_value(child, 'rank', inp%ci%maxrank, 1)
     if (child%has_key('supercell')) print '(a)', '  note: [asr] supercell is no longer used: the recursion runs on a cluster of '// &
       'sites about the start site, sized by levels'
@@ -547,7 +546,7 @@ contains
     ordered = .true.
     if (allocated(inp%ci%nsc)) ordered = all(inp%ci%nsc == 1)
     call get_value(child, 'sum_rule_check', inp%ci%sum_rule_check, ordered)
-    call get_value(child, 'ed_metric', xcs, 'central'); inp%ci%ed_metric = xcs
+    call get_value(child, 'ed_metric', xcs, 'gamma'); inp%ci%ed_metric = xcs
     if (xcs /= 'central' .and. xcs /= 'sublattice' .and. xcs /= 'gamma') then
       msg = "[asr] ed_metric must be 'central', 'sublattice' or 'gamma'"; return
     end if
@@ -559,6 +558,8 @@ contains
     call get_value(child, 'ef_scan_dump', xcs, ''); inp%ci%ef_scan_dump = xcs
     call get_value(child, 'route', xcs, 'edc'); inp%ci%route = xcs
     if (xcs /= 'edc' .and. xcs /= 'ed3') then; msg = "[asr] route must be 'edc' or 'ed3'"; return; end if
+    ! route ed3: 200 steps, enough for a few mRy of fermi_kt; route edc: 0 = levels
+    call get_value(child, 'recursion_steps', inp%ci%nrec, merge(max(200, inp%ci%nlevels), 0, xcs == 'ed3'))
     if (inp%ci%chain_tol > 0.0_dp .and. xcs /= 'ed3') then; msg = '[asr] chain_tol needs route = "ed3"'; return; end if
     call get_value(child, 'alpha_scale', inp%ci%alpha_scale, 1.0_dp)
     if (inp%ci%alpha_scale <= 0.0_dp) then; msg = '[asr] alpha_scale must be positive'; return; end if

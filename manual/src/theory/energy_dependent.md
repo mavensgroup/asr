@@ -196,7 +196,7 @@ the scale:
 * `gamma`: \(\tilde d^2_\kappa\) is the concentration mean of \(\Delta^\gamma\). In an ordered crystal
   \(T=d^\gamma/d^\alpha\). This is the diagonal of \(X^{-1}\) in \(K'=X^TK^\gamma X\).
 
-All species of a site share one scale in each of the three metrics. The change of metric is then
+`gamma` is the default. All species of a site share one scale in each of the three metrics. The change of metric is then
 diagonal in the sites and commutes with the `rank` truncation. So the converged moments agree in
 all metrics for every `rank`. The pair chains of `[epi]` on route `ed3` use the same key. The path
 site carries the scale of its sublattice, the same at every path point. `test_epi` checks both

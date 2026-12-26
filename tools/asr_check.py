@@ -289,10 +289,11 @@ def cross_checks(d, rep):
                 rep.warn(f"[[sublattice]] {s.get('name', '')}", f"position {p} is outside [0, 1) of the cell")
 
     # asr
-    lv, steps = asr.get("levels", 4), asr.get("recursion_steps", 0)
+    lv = asr.get("levels", 4)
+    steps = asr.get("recursion_steps", 200 if asr.get("route", "edc") == "ed3" else 0)
     if isinstance(steps, int) and isinstance(lv, int) and steps != 0 and steps < lv:
         rep.err("[asr]", f"recursion_steps = {steps} must be 0 or >= levels = {lv}")
-    if asr.get("ed_metric", "central") != "central" and asr.get("route", "edc") != "ed3":
+    if "ed_metric" in asr and asr.get("route", "edc") != "ed3":
         rep.warn("[asr]", "ed_metric is read by route ed3 only")
     if asr.get("chain_tol", 0) and asr.get("route", "edc") != "ed3":
         rep.warn("[asr]", "chain_tol is read by route ed3 only")
